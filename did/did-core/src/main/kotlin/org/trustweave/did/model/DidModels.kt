@@ -5,7 +5,9 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import org.trustweave.did.identifiers.Did
 import org.trustweave.did.identifiers.VerificationMethodId
@@ -127,4 +129,53 @@ data class DidDocumentMetadata(
             }
             if (proof.isNotEmpty()) put("proof", JsonArray(proof))
         }
+
+    companion object {
+        /**
+         * Parses a §4.3 DID document metadata JSON object defensively, round-tripping all
+         * standard fields including `proof`.
+         *
+         * Malformed or wrong-shaped fields degrade to their defaults rather than throwing.
+         */
+        fun fromJson(json: JsonObject): DidDocumentMetadata {
+            val created =
+                (json["created"] as? JsonPrimitive)?.contentOrNull?.let {
+                    runCatching { Instant.parse(it) }.getOrNull()
+                }
+            val updated =
+                (json["updated"] as? JsonPrimitive)?.contentOrNull?.let {
+                    runCatching { Instant.parse(it) }.getOrNull()
+                }
+            val deactivated = (json["deactivated"] as? JsonPrimitive)?.booleanOrNull ?: false
+            val versionId = (json["versionId"] as? JsonPrimitive)?.contentOrNull
+            val nextUpdate =
+                (json["nextUpdate"] as? JsonPrimitive)?.contentOrNull?.let {
+                    runCatching { Instant.parse(it) }.getOrNull()
+                }
+            val nextVersionId = (json["nextVersionId"] as? JsonPrimitive)?.contentOrNull
+            val canonicalId =
+                (json["canonicalId"] as? JsonPrimitive)?.contentOrNull?.let {
+                    runCatching { Did(it) }.getOrNull()
+                }
+            val equivalentId =
+                (json["equivalentId"] as? JsonArray)?.mapNotNull { element ->
+                    (element as? JsonPrimitive)?.contentOrNull?.let { id ->
+                        runCatching { Did(id) }.getOrNull()
+                    }
+                } ?: emptyList()
+            val proof = (json["proof"] as? JsonArray)?.filterIsInstance<JsonObject>() ?: emptyList()
+
+            return DidDocumentMetadata(
+                created = created,
+                updated = updated,
+                deactivated = deactivated,
+                versionId = versionId,
+                nextUpdate = nextUpdate,
+                nextVersionId = nextVersionId,
+                canonicalId = canonicalId,
+                equivalentId = equivalentId,
+                proof = proof,
+            )
+        }
+    }
 }

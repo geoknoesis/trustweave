@@ -1,5 +1,8 @@
 package org.trustweave.did.resolver
 
+import org.trustweave.did.identifiers.Did
+import org.trustweave.did.resolution.ResolutionOptions
+
 /**
  * Interface for Universal Resolver implementations.
  *
@@ -56,6 +59,36 @@ interface UniversalResolver {
      * @throws org.trustweave.core.exception.TrustWeaveException if resolution fails
      */
     suspend fun resolveDid(did: String): DidResolutionResult
+
+    /**
+     * Resolves a DID with DID Resolution 1.0 §4.1 resolution options.
+     *
+     * Implementations that forward options over HTTP (such as [DefaultUniversalResolver]) should
+     * override this method. The default validates [options] and delegates to [resolveDid] when no
+     * method-specific options are requested.
+     */
+    suspend fun resolveDid(
+        did: String,
+        options: ResolutionOptions,
+    ): DidResolutionResult {
+        options.validate()?.let { error ->
+            return DidResolutionResult.Failure.OptionsError(
+                did = runCatching { Did(did) }.getOrNull(),
+                reason = error.detail ?: "Invalid resolution options",
+                errorType = error.type,
+            )
+        }
+        val unsupported = options.methodSpecificOptions()
+        if (unsupported.isNotEmpty()) {
+            return DidResolutionResult.Failure.OptionsError(
+                did = runCatching { Did(did) }.getOrNull(),
+                reason =
+                    "Resolution options not supported by this resolver: " +
+                        unsupported.sorted().joinToString(", "),
+            )
+        }
+        return resolveDid(did)
+    }
 
     /**
      * Gets the base URL of the Universal Resolver instance.

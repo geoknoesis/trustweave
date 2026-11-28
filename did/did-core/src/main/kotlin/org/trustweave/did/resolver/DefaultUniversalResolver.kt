@@ -26,14 +26,18 @@ import org.trustweave.did.exception.DidException
 import org.trustweave.did.identifiers.Did
 import org.trustweave.did.model.DidDocument
 import org.trustweave.did.model.DidDocumentMetadata
+import org.trustweave.did.model.expandRelativeDidUrls
 import org.trustweave.did.parser.DidDocumentJsonParser
 import org.trustweave.did.representation.DidMediaTypes
+import org.trustweave.did.resolution.ResolutionOptions
 import org.trustweave.did.util.ResolvedDocumentId
 import java.io.IOException
 import java.net.URI
+import java.net.URLEncoder
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.nio.charset.StandardCharsets
 import java.time.Duration
 import kotlin.time.Instant
 
@@ -174,7 +178,12 @@ class DefaultUniversalResolver(
      */
     private fun normalizeHost(h: String?): String? = h?.lowercase()?.removePrefix("[")?.removeSuffix("]")
 
-    override suspend fun resolveDid(did: String): DidResolutionResult =
+    override suspend fun resolveDid(did: String): DidResolutionResult = resolveDid(did, ResolutionOptions.EMPTY)
+
+    override suspend fun resolveDid(
+        did: String,
+        options: ResolutionOptions,
+    ): DidResolutionResult =
         withContext(Dispatchers.IO) {
             // Validate input before entering the try/retry block so that format errors
             // are not caught by the generic catch(e: Exception) clause and misrouted.
@@ -185,10 +194,24 @@ class DefaultUniversalResolver(
                 throw DidException.InvalidDidFormat(did = sanitizeDid(did), reason = "DID must start with 'did:'")
             }
 
+            options.validate()?.let { error ->
+                return@withContext DidResolutionResult.Failure.OptionsError(
+                    did = runCatching { Did(did) }.getOrNull(),
+                    reason = error.detail ?: "Invalid resolution options",
+                    errorType = error.type,
+                )
+            }
+
             // Use retry logic for HTTP operations
             try {
-                retryConfig.executeWithRetry {
-                    performResolution(did)
+                val result =
+                    retryConfig.executeWithRetry {
+                        performResolution(did, options)
+                    }
+                if (options.expandRelativeUrls && result is DidResolutionResult.Success) {
+                    result.copy(document = result.document.expandRelativeDidUrls())
+                } else {
+                    result
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -224,12 +247,27 @@ class DefaultUniversalResolver(
             }
         }
 
-    private suspend fun performResolution(did: String): DidResolutionResult {
+    private suspend fun performResolution(
+        did: String,
+        options: ResolutionOptions = ResolutionOptions.EMPTY,
+    ): DidResolutionResult {
         // The protocol adapter is responsible for encoding the DID value in the URL.
         // Pass the raw DID string directly so the adapter can apply the correct encoding
         // strategy (e.g. URI path-segment encoding) without double-encoding.
-        val url = protocolAdapter.buildResolveUrl(baseUrl, did)
-        require(url.isNotBlank()) { "Resolve URL cannot be blank" }
+        val baseResolveUrl = protocolAdapter.buildResolveUrl(baseUrl, did)
+        require(baseResolveUrl.isNotBlank()) { "Resolve URL cannot be blank" }
+        val queryParams = options.toQueryParameters()
+        val url =
+            if (queryParams.isEmpty()) {
+                baseResolveUrl
+            } else {
+                val encodedQuery =
+                    queryParams.entries.joinToString("&") { (k, v) ->
+                        "${URLEncoder.encode(k, StandardCharsets.UTF_8)}=${URLEncoder.encode(v, StandardCharsets.UTF_8)}"
+                    }
+                val separator = if ('?' in baseResolveUrl) "&" else "?"
+                "$baseResolveUrl$separator$encodedQuery"
+            }
 
         // Validate URL format and guard against SSRF via DID path traversal.
         // Use URI.create() (single-arg, throws IllegalArgumentException) for consistency
@@ -719,70 +757,8 @@ class DefaultUniversalResolver(
      * wrapped in try/catch, mirroring the existing `Instant.parse` pattern below, since a
      * `null`-turned-`"null"` (or any other non-DID string) would otherwise throw uncaught.
      */
-    private fun parseDidDocumentMetadata(metadataJson: JsonObject?): DidDocumentMetadata {
-        if (metadataJson == null) return DidDocumentMetadata()
-
-        val created =
-            (metadataJson["created"] as? JsonPrimitive)?.contentOrNull?.let {
-                try {
-                    Instant.parse(it)
-                } catch (e: Exception) {
-                    null
-                }
-            }
-        val updated =
-            (metadataJson["updated"] as? JsonPrimitive)?.contentOrNull?.let {
-                try {
-                    Instant.parse(it)
-                } catch (e: Exception) {
-                    null
-                }
-            }
-        val deactivated = (metadataJson["deactivated"] as? JsonPrimitive)?.booleanOrNull ?: false
-        val versionId = (metadataJson["versionId"] as? JsonPrimitive)?.contentOrNull
-        val nextUpdate =
-            (metadataJson["nextUpdate"] as? JsonPrimitive)?.contentOrNull?.let {
-                try {
-                    Instant.parse(it)
-                } catch (e: Exception) {
-                    null
-                }
-            }
-        val nextVersionId = (metadataJson["nextVersionId"] as? JsonPrimitive)?.contentOrNull
-        val canonicalId =
-            (metadataJson["canonicalId"] as? JsonPrimitive)?.contentOrNull?.let {
-                try {
-                    Did(it)
-                } catch (e: Exception) {
-                    null
-                }
-            }
-        val equivalentId =
-            (metadataJson["equivalentId"] as? JsonArray)?.mapNotNull { element ->
-                (element as? JsonPrimitive)?.contentOrNull?.let { id ->
-                    try {
-                        Did(id)
-                    } catch (e: Exception) {
-                        null
-                    }
-                }
-            } ?: emptyList()
-        // §4.3 `proof`: controller/VDR proofs. toJson() has always emitted this; read it back too
-        // so a §9 round-trip does not silently drop it.
-        val proof = (metadataJson["proof"] as? JsonArray)?.filterIsInstance<JsonObject>() ?: emptyList()
-
-        return DidDocumentMetadata(
-            created = created,
-            updated = updated,
-            deactivated = deactivated,
-            versionId = versionId,
-            nextUpdate = nextUpdate,
-            nextVersionId = nextVersionId,
-            canonicalId = canonicalId,
-            equivalentId = equivalentId,
-            proof = proof,
-        )
-    }
+    private fun parseDidDocumentMetadata(metadataJson: JsonObject?): DidDocumentMetadata =
+        metadataJson?.let { DidDocumentMetadata.fromJson(it) } ?: DidDocumentMetadata()
 
     /**
      * Parses resolution metadata from JSON.

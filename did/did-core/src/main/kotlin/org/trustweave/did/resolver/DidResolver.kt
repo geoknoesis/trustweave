@@ -1,6 +1,10 @@
 package org.trustweave.did.resolver
 
 import org.trustweave.did.identifiers.Did
+import org.trustweave.did.identifiers.DidUrl
+import org.trustweave.did.resolution.DereferencingOptions
+import org.trustweave.did.resolution.DidDereferencingResult
+import org.trustweave.did.resolution.DidUrlDereferencer
 import org.trustweave.did.resolution.ResolutionOptions
 
 /**
@@ -66,4 +70,20 @@ fun interface DidResolver {
         }
         return resolve(did)
     }
+
+    /**
+     * Dereferences a DID URL per DID Resolution 1.0 §5 and Controlled Identifiers 1.0 §3.4.
+     */
+    suspend fun dereference(
+        didUrl: DidUrl,
+        options: DereferencingOptions = DereferencingOptions.EMPTY,
+    ): DidDereferencingResult = DidUrlDereferencer.dereference(this, didUrl, options)
+
+    /**
+     * Dereferences a DID URL string per DID Resolution 1.0 §5 and Controlled Identifiers 1.0 §3.4.
+     */
+    suspend fun dereference(
+        didUrl: String,
+        options: DereferencingOptions = DereferencingOptions.EMPTY,
+    ): DidDereferencingResult = DidUrlDereferencer.dereference(this, didUrl, options)
 }

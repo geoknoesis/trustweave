@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import org.trustweave.did.resolver.DidResolutionError
 import org.trustweave.did.util.XmlDateTimeSerializer
+import org.trustweave.did.util.toXmlDateTime
 import kotlin.time.Instant
 
 /**
@@ -82,6 +83,19 @@ data class ResolutionOptions(
                     "versionId and versionTime are mutually exclusive (DID Resolution 1.0 §13.4)",
                 )
             else -> null
+        }
+
+    /**
+     * Serializes non-default resolution options to query parameters for the §12.1 GET binding.
+     */
+    fun toQueryParameters(): Map<String, String> =
+        buildMap {
+            accept?.let { put("accept", it) }
+            if (expandRelativeUrls) put("expandRelativeUrls", "true")
+            versionId?.let { put("versionId", it) }
+            versionTime?.let { put("versionTime", it.toXmlDateTime()) }
+            if (noCache) put("noCache", "true")
+            additional.forEach { (k, v) -> if (k !in SPEC_KEYS) put(k, v) }
         }
 
     companion object {

@@ -62,6 +62,7 @@ function WalletShell() {
       if (
         !url.startsWith('openid-credential-offer://') &&
         !url.startsWith('openid4vp://') &&
+        !url.includes('/claim/') &&
         !url.includes('data=') &&
         !url.includes('offer=') &&
         !url.includes('request=')

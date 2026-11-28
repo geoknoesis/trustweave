@@ -151,6 +151,7 @@ class Wallet(
         )
         val meta = when (format) {
             "vc+sd-jwt" -> extractSdJwtMeta(credential)
+            "vc-ld" -> extractVcLdMeta(credential, holder.did)
             else -> extractVcJwtMeta(credential)
         }
         val trustSource = when {
@@ -269,6 +270,30 @@ class Wallet(
         return RestoreResult(restored = restored, skipped = skipped, untrustedIssuers = untrusted.toList())
     }
 
+    /**
+     * Sign an OpenID4VCI 1.0 proof-of-possession JWT (`typ=openid4vci-proof+jwt`)
+     * using the wallet's real holder Ed25519 key (Android Keystore or encrypted software key).
+     * Carries `kid` (`did:key:z...#z...`) and deliberately omits `jwk`.
+     */
+    fun signOid4VciProofJwt(nonce: String, audience: String): String {
+        val holderIdentity = storage.loadHolder() ?: throw IllegalStateException("Wallet not bootstrapped")
+        val holderKey = restoreHolderKey(holderIdentity)
+        val now = Clock.System.now().epochSeconds
+        val proofPayload = buildJsonObject {
+            put("iss", holderIdentity.did)
+            put("aud", audience)
+            put("iat", now)
+            put("nonce", nonce)
+        }
+        val didTail = holderIdentity.did.removePrefix("did:key:")
+        return Crypto.signJwsCompact(
+            jsonPayload = json.encodeToString(JsonObject.serializer(), proofPayload),
+            kid = "${holderIdentity.did}#$didTail",
+            typ = "openid4vci-proof+jwt",
+            signer = holderKey::sign,
+        )
+    }
+
     fun createPresentation(
         credentialIds: List<String>,
         verifierAudience: String,
@@ -377,6 +402,27 @@ class Wallet(
             .firstOrNull { it.name in listOf("name", "degree", "title") }
             ?.value?.jsonPrimitive?.content
         return Meta(issuerDid, subjectDid, listOf(vct), vct, subtitle)
+    }
+
+    private fun extractVcLdMeta(rawJson: String, defaultSubjectDid: String): Meta {
+        val obj = Json.parseToJsonElement(rawJson).jsonObject
+        val issuerEl = obj["issuer"]
+        val issuerDid = when (issuerEl) {
+            is JsonPrimitive -> issuerEl.content
+            is JsonObject -> issuerEl["id"]?.jsonPrimitive?.content ?: ""
+            else -> ""
+        }
+        val subject = obj["credentialSubject"] as? JsonObject
+        val subjectDid = subject?.get("id")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: defaultSubjectDid
+        val types = extractTypes(obj)
+        val title = types.firstOrNull { it != "VerifiableCredential" } ?: "Credential"
+        val subtitle = subject?.let {
+            it["name"]?.jsonPrimitive?.content
+                ?: it["fullName"]?.jsonPrimitive?.content
+                ?: it["degree"]?.jsonPrimitive?.content
+                ?: it["title"]?.jsonPrimitive?.content
+        }
+        return Meta(issuerDid, subjectDid, types, title, subtitle)
     }
 
     private fun extractTypes(vc: JsonObject?): List<String> {

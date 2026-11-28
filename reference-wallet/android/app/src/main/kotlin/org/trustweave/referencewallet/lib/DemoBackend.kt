@@ -1,11 +1,21 @@
 package org.trustweave.referencewallet.lib
 
+import java.net.URI
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -71,9 +81,21 @@ class DemoBackend(
     )
 
     @Serializable
-    private data class Oid4VciRedeemRequest(
-        val preAuthorizedCode: String,
-        val subjectDid: String,
+    private data class PublicClaimResponse(
+        val found: Boolean = false,
+        val alreadyClaimed: Boolean = false,
+        val offerUri: String? = null,
+        val issuerName: String? = null,
+        val credentialTypeName: String? = null,
+        val error: String? = null,
+    )
+
+    @Serializable
+    private data class Oid4VciTokenResponse(
+        @SerialName("access_token") val accessToken: String? = null,
+        @SerialName("c_nonce") val cNonce: String? = null,
+        val error: String? = null,
+        @SerialName("error_description") val errorDescription: String? = null,
     )
 
     @Serializable
@@ -89,10 +111,11 @@ class DemoBackend(
         }
     }
 
-    /** Claim a credential from a scanned QR / NFC / deep-link offer (direct or OpenID4VCI pre-authorized). */
+    /** Claim a credential from a scanned QR / NFC / deep-link offer (direct, hosted /claim/, or OpenID4VCI pre-authorized). */
     suspend fun claimIncomingOffer(
         offer: PayloadRouter.IncomingOffer,
         subjectDid: String,
+        signProofJwt: ((nonce: String, audience: String) -> String)? = null,
     ): CredentialOffer = withContext(Dispatchers.IO) {
         when (offer) {
             is PayloadRouter.IncomingOffer.TrustWeaveDirect -> {
@@ -110,26 +133,186 @@ class DemoBackend(
                     json.decodeFromString(CredentialOffer.serializer(), body)
                 }
             }
-            is PayloadRouter.IncomingOffer.Oid4VciPreAuthorized -> {
-                val resolvedBase = PayloadRouter.resolveHostUrl(offer.issuerBase, baseUrl)
-                val payload = json.encodeToString(
-                    Oid4VciRedeemRequest.serializer(),
-                    Oid4VciRedeemRequest(
-                        preAuthorizedCode = offer.preAuthorizedCode,
-                        subjectDid = subjectDid,
-                    ),
-                )
+            is PayloadRouter.IncomingOffer.HostedClaim -> {
+                val resolvedBase = PayloadRouter.resolveHostUrl(offer.baseUrl, baseUrl)
+                val encodedCode = URLEncoder.encode(offer.offerCode, "UTF-8").replace("+", "%20")
                 val req = Request.Builder()
-                    .url("$resolvedBase/api/public/credential-offer/redeem")
-                    .post(payload.toRequestBody("application/json".toMediaType()))
+                    .url("$resolvedBase/api/public/claim/$encodedCode")
+                    .header("Accept", "application/json")
+                    .get()
                     .build()
-                http.newCall(req).execute().use { response ->
-                    require(response.isSuccessful) { "Could not redeem offer (HTTP ${response.code})." }
-                    val body = response.body?.string() ?: error("Empty issuer response")
-                    json.decodeFromString(CredentialOffer.serializer(), body)
+                val claimData = http.newCall(req).execute().use { response ->
+                    val body = response.body?.string().orEmpty()
+                    val parsed = runCatching {
+                        json.decodeFromString(PublicClaimResponse.serializer(), body)
+                    }.getOrNull()
+                    require(response.isSuccessful) {
+                        parsed?.error ?: "Could not load credential invitation (HTTP ${response.code})."
+                    }
+                    parsed ?: error("Empty credential invitation response.")
                 }
+                if (!claimData.found) {
+                    throw IllegalStateException("This credential invitation is no longer valid or has expired.")
+                }
+                if (claimData.alreadyClaimed) {
+                    throw IllegalStateException("This credential invitation has already been claimed.")
+                }
+                val offerUri = claimData.offerUri?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalStateException(claimData.error ?: "This credential invitation is missing its offer details.")
+                val oid4vciOffer = PayloadRouter.parseIncomingOffer(offerUri) as? PayloadRouter.IncomingOffer.Oid4VciPreAuthorized
+                    ?: throw IllegalStateException("Could not parse the credential offer from this invitation.")
+                redeemOid4VciPreAuthorized(oid4vciOffer, signProofJwt)
+            }
+            is PayloadRouter.IncomingOffer.Oid4VciPreAuthorized -> {
+                redeemOid4VciPreAuthorized(offer, signProofJwt)
             }
         }
+    }
+
+    private fun redeemOid4VciPreAuthorized(
+        offer: PayloadRouter.IncomingOffer.Oid4VciPreAuthorized,
+        signProofJwt: ((nonce: String, audience: String) -> String)?,
+    ): CredentialOffer {
+        val signer = signProofJwt
+            ?: throw IllegalStateException("Wallet proof-of-possession signer is required to redeem OpenID4VCI credential offers.")
+
+        val resolvedIssuer = PayloadRouter.resolveHostUrl(offer.issuerBase, baseUrl)
+        val parsedUri = URI(resolvedIssuer)
+        val origin = "${parsedUri.scheme}://${parsedUri.authority}"
+        val rawPath = parsedUri.rawPath?.trimEnd('/').orEmpty()
+        val issuerPath = if (rawPath == "/") "" else rawPath
+
+        val credentialEndpoint = discoverOid4VciEndpoint(
+            metadataUrl = "$origin/.well-known/openid-credential-issuer$issuerPath",
+            field = "credential_endpoint",
+            fallback = "$origin/credential",
+        )
+        val tokenEndpoint = discoverOid4VciEndpoint(
+            metadataUrl = "$origin/.well-known/oauth-authorization-server$issuerPath",
+            field = "token_endpoint",
+            fallback = "$origin/oauth/token",
+        )
+
+        val tokenForm = FormBody.Builder()
+            .add("grant_type", PRE_AUTHORIZED_CODE_GRANT)
+            .add("pre-authorized_code", offer.preAuthorizedCode)
+            .build()
+        val tokenReq = Request.Builder()
+            .url(tokenEndpoint)
+            .header("Accept", "application/json")
+            .post(tokenForm)
+            .build()
+        val tokenResp = http.newCall(tokenReq).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            val parsed = runCatching {
+                json.decodeFromString(Oid4VciTokenResponse.serializer(), body)
+            }.getOrNull()
+            if (!response.isSuccessful || parsed?.accessToken.isNullOrBlank() || parsed?.cNonce.isNullOrBlank()) {
+                val msg = parsed?.errorDescription ?: parsed?.error ?: "Token exchange failed (HTTP ${response.code})."
+                throw IllegalStateException(msg)
+            }
+            parsed!!
+        }
+
+        val proofJwt = signer(tokenResp.cNonce!!, resolvedIssuer)
+        val firstConfigId = offer.credentialConfigurationIds.firstOrNull { it.isNotBlank() }?.trim()
+        val credRequestObj = buildJsonObject {
+            if (firstConfigId != null) {
+                put("credential_configuration_id", firstConfigId)
+            }
+            put("proof", buildJsonObject {
+                put("proof_type", "jwt")
+                put("jwt", proofJwt)
+            })
+        }
+        val credReq = Request.Builder()
+            .url(credentialEndpoint)
+            .header("Authorization", "Bearer ${tokenResp.accessToken}")
+            .header("Accept", "application/json")
+            .post(json.encodeToString(JsonObject.serializer(), credRequestObj).toRequestBody("application/json".toMediaType()))
+            .build()
+
+        return http.newCall(credReq).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+            if (!response.isSuccessful) {
+                val msg = obj?.get("error_description")?.jsonPrimitive?.content
+                    ?: obj?.get("error")?.jsonPrimitive?.content
+                    ?: "Credential issuance failed (HTTP ${response.code})."
+                throw IllegalStateException(msg)
+            }
+            val credEl = obj?.get("credential")
+                ?: throw IllegalStateException("Issuer response did not contain a credential.")
+            parseOid4VciCredentialElement(credEl, resolvedIssuer)
+        }
+    }
+
+    private fun discoverOid4VciEndpoint(metadataUrl: String, field: String, fallback: String): String {
+        return try {
+            val req = Request.Builder().url(metadataUrl).header("Accept", "application/json").get().build()
+            http.newCall(req).execute().use { response ->
+                if (!response.isSuccessful) return fallback
+                val body = response.body?.string() ?: return fallback
+                val value = json.parseToJsonElement(body).jsonObject[field]?.jsonPrimitive?.content?.trim()
+                if (!value.isNullOrEmpty()) PayloadRouter.resolveHostUrl(value, baseUrl) else fallback
+            }
+        } catch (_: Exception) {
+            fallback
+        }
+    }
+
+    private fun parseOid4VciCredentialElement(credEl: JsonElement, fallbackIssuer: String): CredentialOffer {
+        if (credEl is JsonObject) {
+            return parseVcLdObject(credEl, credEl.toString(), fallbackIssuer)
+        }
+        val raw = (credEl as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+            ?: throw IllegalStateException("Issuer returned an unsupported credential format.")
+
+        if (raw.startsWith("{")) {
+            val obj = json.parseToJsonElement(raw).jsonObject
+            return parseVcLdObject(obj, raw, fallbackIssuer)
+        }
+        if (raw.contains('~')) {
+            val decoded = SdJwt.decode(raw)
+            val issuer = decoded.issuerPayload["iss"]?.jsonPrimitive?.content ?: fallbackIssuer
+            return CredentialOffer(
+                format = "vc+sd-jwt",
+                credential = raw,
+                issuer = issuer,
+                selectivelyDisclosable = decoded.disclosures.map { it.name },
+            )
+        }
+        val parts = raw.split('.')
+        if (parts.size == 3) {
+            val payload = runCatching {
+                json.parseToJsonElement(Crypto.b64uDecodeString(parts[1])).jsonObject
+            }.getOrNull()
+            val issuer = payload?.get("iss")?.jsonPrimitive?.content ?: fallbackIssuer
+            return CredentialOffer(
+                format = "vc+jwt",
+                credential = raw,
+                issuer = issuer,
+            )
+        }
+        throw IllegalStateException("Issuer returned an unsupported credential format.")
+    }
+
+    private fun parseVcLdObject(obj: JsonObject, serialized: String, fallbackIssuer: String): CredentialOffer {
+        val issuerEl = obj["issuer"]
+        val issuer = when (issuerEl) {
+            is JsonPrimitive -> issuerEl.content
+            is JsonObject -> issuerEl["id"]?.jsonPrimitive?.content ?: fallbackIssuer
+            else -> fallbackIssuer
+        }
+        return CredentialOffer(
+            format = "vc-ld",
+            credential = serialized,
+            issuer = issuer,
+        )
+    }
+
+    private companion object {
+        const val PRE_AUTHORIZED_CODE_GRANT = "urn:ietf:params:oauth:grant-type:pre-authorized_code"
     }
 
     /**

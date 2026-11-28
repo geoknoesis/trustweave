@@ -83,7 +83,11 @@ fun ReceiveScreen(
             status = ReceiveStatus.Requesting
             try {
                 val offer = if (incoming != null) {
-                    backend.claimIncomingOffer(incoming, did)
+                    backend.claimIncomingOffer(
+                        offer = incoming,
+                        subjectDid = did,
+                        signProofJwt = { nonce, audience -> holder.wallet.signOid4VciProofJwt(nonce, audience) },
+                    )
                 } else {
                     backend.receiveCredential(did)
                 }

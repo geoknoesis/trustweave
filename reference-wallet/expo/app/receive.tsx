@@ -6,6 +6,7 @@ import { IssuerTrustSheet } from '@/components/IssuerTrustSheet'
 import { OfferQrScanner, OfferQrScannerButton } from '@/components/OfferQrScanner'
 import {
   bootstrap,
+  signOid4VciProofJwt,
   storeFromClaim,
   UntrustedIssuerError,
   type StoredCredential,
@@ -81,7 +82,7 @@ export default function ReceiveScreen() {
         const wallet = await bootstrap()
         setState(wallet)
         const [body, backendIssuers] = await Promise.all([
-          claimCredentialOffer(parsed, wallet.holder.did),
+          claimCredentialOffer(parsed, wallet.holder.did, signOid4VciProofJwt),
           fetchBackendIssuers(),
         ])
         try {

@@ -7,7 +7,11 @@
  * `openid4vp://`, HTTPS links) and routes it automatically.
  */
 import { parseIncomingCredentialQr, type IncomingCredentialOffer } from './credentialOfferIngress'
-import { parsePresentationRequestQr, type PresentationRequestQrPayload } from './presentationRequestQr'
+import {
+  parseOpenId4VpUri,
+  parsePresentationRequestQr,
+  type PresentationRequestQrPayload,
+} from './presentationRequestQr'
 import { parsePublicVerificationUrl } from './publicVerificationUrl'
 
 export type RoutedScanPayload =
@@ -39,41 +43,6 @@ export function unwrapDeepLinkPayload(raw: string): string {
   return trimmed
 }
 
-/**
- * Parse an `openid4vp://` authorization request URI into a presentation request payload
- * when it carries a `request_uri` or verifier URL.
- */
-function parseOpenId4VpUri(raw: string): PresentationRequestQrPayload | null {
-  if (!raw.toLowerCase().startsWith('openid4vp://')) return null
-  try {
-    const normalized = raw.replace(/^openid4vp:\/\//i, 'https://openid4vp.local/')
-    const url = new URL(normalized)
-    const requestUri = url.searchParams.get('request_uri')
-    if (requestUri && (requestUri.startsWith('http://') || requestUri.startsWith('https://'))) {
-      const reqUrl = new URL(requestUri)
-      return {
-        v: 1,
-        type: 'trustweave-presentation-request',
-        verifierUrl: `${reqUrl.protocol}//${reqUrl.host}`,
-        requestEndpoint: `${reqUrl.pathname}${reqUrl.search}`,
-      }
-    }
-    const responseUri = url.searchParams.get('response_uri')
-    if (responseUri && (responseUri.startsWith('http://') || responseUri.startsWith('https://'))) {
-      const resUrl = new URL(responseUri)
-      return {
-        v: 1,
-        type: 'trustweave-presentation-request',
-        verifierUrl: `${resUrl.protocol}//${resUrl.host}`,
-        verifyEndpoint: `${resUrl.pathname}${resUrl.search}`,
-      }
-    }
-  } catch {
-    return null
-  }
-  return null
-}
-
 /** Classify any scanned QR, NFC record, manual paste, or incoming OS link. */
 export function classifyIncomingPayload(input: string): RoutedScanPayload {
   const raw = unwrapDeepLinkPayload(input)
@@ -81,7 +50,7 @@ export function classifyIncomingPayload(input: string): RoutedScanPayload {
     return { kind: 'unknown', reason: 'No code or link was detected. Try scanning again.', raw }
   }
 
-  // 1. Credential offer (TrustWeave direct or OpenID4VCI pre-authorized)
+  // 1. Credential offer (TrustWeave direct, OpenID4VCI pre-authorized, or hosted /claim/<offerCode>)
   const offer = parseIncomingCredentialQr(raw)
   if (offer) {
     return { kind: 'offer', offer, raw }

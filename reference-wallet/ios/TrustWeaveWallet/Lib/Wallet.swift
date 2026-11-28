@@ -194,6 +194,31 @@ final class Wallet: ObservableObject {
         return cred
     }
 
+    /// Sign an OpenID4VCI 1.0 proof-of-possession JWT (`typ=openid4vci-proof+jwt`)
+    /// with the holder's real Ed25519 private key. Carries `kid` (`did:key:z...#z...`)
+    /// and deliberately omits `jwk`.
+    func signOid4VciProofJwt(nonce: String, audience: String) throws -> String {
+        guard let key = holderKey, let did = holderDid else {
+            throw WalletError.notBootstrapped
+        }
+        let now = Int64(Date().timeIntervalSince1970)
+        let payload: [String: Any] = [
+            "iss": did,
+            "aud": audience,
+            "iat": now,
+            "nonce": nonce,
+        ]
+        let payloadData = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+        let payloadJson = String(data: payloadData, encoding: .utf8) ?? "{}"
+        let didTail = String(did.dropFirst("did:key:".count))
+        return try Crypto.signCompactJws(
+            jsonPayload: payloadJson,
+            kid: "\(did)#\(didTail)",
+            typ: "openid4vci-proof+jwt",
+            signer: { try key.sign($0) }
+        )
+    }
+
     func createPresentation(
         credentialId: String,
         audience: String,
@@ -351,6 +376,29 @@ final class Wallet: ObservableObject {
                 title: vct,
                 subtitle: (nameDisclosure?.value as? String)
             )
+        }
+        if format == "vc-ld" {
+            guard let data = credential.data(using: .utf8),
+                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                throw WalletError.malformedCredential
+            }
+            let issuer: String
+            if let s = obj["issuer"] as? String { issuer = s }
+            else if let d = obj["issuer"] as? [String: Any], let id = d["id"] as? String { issuer = id }
+            else { issuer = "" }
+            let subjectClaims = obj["credentialSubject"] as? [String: Any]
+            let subject = (subjectClaims?["id"] as? String) ?? holderDid ?? ""
+            let typesRaw = obj["type"]
+            let types: [String]
+            if let arr = typesRaw as? [String] { types = arr }
+            else if let s = typesRaw as? String { types = [s] }
+            else { types = ["VerifiableCredential"] }
+            let title = types.first(where: { $0 != "VerifiableCredential" }) ?? "Credential"
+            let subtitle = (subjectClaims?["name"] as? String)
+                ?? (subjectClaims?["fullName"] as? String)
+                ?? (subjectClaims?["degree"] as? String)
+                ?? (subjectClaims?["title"] as? String)
+            return Meta(issuerDid: issuer, subjectDid: subject, types: types, title: title, subtitle: subtitle)
         }
         let parts = credential.split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 3,

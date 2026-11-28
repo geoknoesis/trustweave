@@ -361,6 +361,19 @@ export async function isCredentialIssuerCurrentlyTrusted(
   return cred.trustSource === 'backend' && backendIssuers.length === 0
 }
 
+export async function signOid4VciProofJwt(nonce: string, audience: string): Promise<string> {
+  const holder = await loadOrCreateHolder()
+  const privateKey = b64uDecode(holder.privateKey)
+  const kid = `${holder.did}#${holder.did.slice('did:key:'.length)}`
+  const payload = {
+    iss: holder.did,
+    aud: audience,
+    iat: Math.floor(Date.now() / 1000),
+    nonce,
+  }
+  return signJws(payload, privateKey, kid, 'openid4vci-proof+jwt')
+}
+
 export async function createPresentation(
   credentialIds: string[],
   verifierUri: string,
@@ -396,6 +409,39 @@ export async function createPresentation(
       audience: verifierUri,
       nonce: challenge,
       now,
+    })
+  }
+
+  if (creds.every((c) => c.format === 'vc-ld')) {
+    const kid = `${holder.did}#${holder.did.slice('did:key:'.length)}`
+    const vpBody = {
+      '@context': ['https://www.w3.org/ns/credentials/v2'],
+      type: ['VerifiablePresentation'],
+      holder: holder.did,
+      verifiableCredential: creds.map((c) => JSON.parse(c.credential) as Record<string, unknown>),
+    }
+    const proofJws = signJws(
+      {
+        iss: holder.did,
+        sub: holder.did,
+        aud: verifierUri,
+        domain: verifierUri,
+        nonce: challenge,
+        challenge,
+        iat: now,
+        exp: now + 300,
+        vp: vpBody,
+      },
+      privateKey,
+      kid,
+    )
+    return JSON.stringify({
+      ...vpBody,
+      proof: {
+        type: 'TrustWeaveSignedVp',
+        verificationMethod: kid,
+        jws: proofJws,
+      },
     })
   }
 
@@ -561,7 +607,8 @@ function extractVcLdMeta(rawJson: string): Meta {
   const t = parsed.type
   const types = Array.isArray(t) ? t.map(String) : t ? [String(t)] : ['VerifiableCredential']
   const title = types.find((x) => x !== 'VerifiableCredential') ?? 'Credential'
-  const subtitle = String(subject?.name ?? subject?.degree ?? subject?.title ?? '') || undefined
+  const subtitle =
+    String(subject?.name ?? subject?.fullName ?? subject?.degree ?? subject?.title ?? '') || undefined
   return { issuerDid, subjectDid, types, preview: { title, subtitle } }
 }
 

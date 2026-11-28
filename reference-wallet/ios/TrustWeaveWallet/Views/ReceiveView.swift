@@ -192,7 +192,15 @@ struct ReceiveView: View {
             do {
                 let offer: CredentialOffer
                 if let incoming {
-                    offer = try await backend.claimIncomingOffer(incoming, subjectDid: did)
+                    offer = try await backend.claimIncomingOffer(
+                        incoming,
+                        subjectDid: did,
+                        signProofJwt: { nonce, audience in
+                            try await MainActor.run {
+                                try wallet.signOid4VciProofJwt(nonce: nonce, audience: audience)
+                            }
+                        }
+                    )
                 } else {
                     offer = try await backend.receiveCredential(subjectDid: did)
                 }

@@ -153,6 +153,25 @@ final class WalletCoreTests: XCTestCase {
         } else {
             XCTFail("Expected wrapped deep link to unwrap to presentation request")
         }
+
+        let hosted = "https://d1ed4xpcyzesiv.cloudfront.net/claim/offer-123"
+        if case .offer(.hostedClaim(let baseUrl, let offerCode), _) = PayloadRouter.classify(hosted) {
+            XCTAssertEqual(baseUrl, "https://d1ed4xpcyzesiv.cloudfront.net")
+            XCTAssertEqual(offerCode, "offer-123")
+        } else {
+            XCTFail("Expected hosted claim URL classification")
+        }
+
+        if case .unknown = PayloadRouter.classify("https://d1ed4xpcyzesiv.cloudfront.net/claim/") {
+            // expected
+        } else {
+            XCTFail("Expected empty /claim/ path to be rejected as unknown")
+        }
+
+        XCTAssertEqual(
+            PayloadRouter.resolveHostUrl("http://localhost:8080/i/1", fallbackBaseUrl: "http://192.168.1.10:3000"),
+            "http://192.168.1.10:8080/i/1"
+        )
     }
 
     // MARK: - Consumer display & honest badges

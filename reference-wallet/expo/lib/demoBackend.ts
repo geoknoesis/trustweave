@@ -10,9 +10,11 @@ import Constants from 'expo-constants'
 import {
   claimIncomingCredentialOffer,
   type IncomingCredentialOffer,
+  type ProofJwtSigner,
   type WalletClaimResponse,
 } from './credentialOfferIngress'
 import { loadBackendIssuers } from './issuerTrust'
+import { signOid4VciProofJwt } from './wallet'
 
 const baseUrl: string =
   (Constants.expoConfig?.extra?.demoBackendBaseUrl as string | undefined) ??
@@ -100,8 +102,9 @@ export async function receiveCredential(subjectDid: string, studentId?: string):
 export async function claimCredentialOffer(
   parsed: IncomingCredentialOffer,
   holderDid: string,
+  signProofJwt: ProofJwtSigner = signOid4VciProofJwt,
 ): Promise<WalletClaimResponse> {
-  return claimIncomingCredentialOffer(parsed, holderDid, baseUrl)
+  return claimIncomingCredentialOffer(parsed, holderDid, baseUrl, signProofJwt)
 }
 
 export { parseIncomingCredentialQr, type IncomingCredentialOffer } from './credentialOfferIngress'

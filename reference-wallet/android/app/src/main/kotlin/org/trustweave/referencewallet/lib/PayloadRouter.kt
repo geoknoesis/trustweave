@@ -28,6 +28,11 @@ object PayloadRouter {
             val preAuthorizedCode: String,
             val credentialConfigurationIds: List<String> = emptyList(),
         ) : IncomingOffer
+
+        data class HostedClaim(
+            val baseUrl: String,
+            val offerCode: String,
+        ) : IncomingOffer
     }
 
     data class PresentationRequestPayload(
@@ -86,8 +91,29 @@ object PayloadRouter {
 
     fun parseIncomingOffer(raw: String): IncomingOffer? {
         parseOid4VciOffer(raw)?.let { return it }
+        parseHostedClaimUrl(raw)?.let { return it }
         parseDirectOffer(raw)?.let { return it }
         return null
+    }
+
+    fun parseHostedClaimUrl(raw: String): IncomingOffer.HostedClaim? {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) return null
+        return try {
+            val uri = URI(trimmed)
+            val scheme = uri.scheme ?: return null
+            val authority = uri.authority ?: return null
+            val path = uri.rawPath ?: return null
+            val match = Regex("^/claim/([^/]+)/?$").matchEntire(path) ?: return null
+            val offerCode = URLDecoder.decode(match.groupValues[1], "UTF-8").trim()
+            if (offerCode.isEmpty()) return null
+            IncomingOffer.HostedClaim(
+                baseUrl = "$scheme://$authority",
+                offerCode = offerCode,
+            )
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun parseOid4VciOffer(raw: String): IncomingOffer.Oid4VciPreAuthorized? {
@@ -225,7 +251,8 @@ object PayloadRouter {
             if (isLocal && fallbackBaseUrl.isNotBlank()) {
                 val fb = URI(fallbackBaseUrl.trimEnd('/'))
                 val portPart = if (uri.port != -1) ":${uri.port}" else if (fb.port != -1) ":${fb.port}" else ""
-                "${uri.scheme}://${fb.host}$portPart"
+                val pathPart = uri.rawPath?.trimEnd('/').orEmpty()
+                "${uri.scheme}://${fb.host}$portPart$pathPart"
             } else {
                 clean
             }

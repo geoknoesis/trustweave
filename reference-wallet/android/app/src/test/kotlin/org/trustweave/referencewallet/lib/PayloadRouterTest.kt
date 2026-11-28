@@ -32,6 +32,20 @@ class PayloadRouterTest {
 
         val holder = PayloadRouter.classify("""{"v":1,"type":"trustweave-holder","did":"did:key:z6MkABC"}""")
         assertTrue(holder is PayloadRouter.RoutedPayload.HolderDid)
+
+        val hostedClaim = PayloadRouter.classify("https://d1ed4xpcyzesiv.cloudfront.net/claim/offer-123")
+        assertTrue(hostedClaim is PayloadRouter.RoutedPayload.Offer)
+        val claim = (hostedClaim as PayloadRouter.RoutedPayload.Offer).offer as PayloadRouter.IncomingOffer.HostedClaim
+        assertEquals("https://d1ed4xpcyzesiv.cloudfront.net", claim.baseUrl)
+        assertEquals("offer-123", claim.offerCode)
+
+        val emptyClaim = PayloadRouter.classify("https://d1ed4xpcyzesiv.cloudfront.net/claim/")
+        assertTrue(emptyClaim is PayloadRouter.RoutedPayload.Unknown)
+
+        assertEquals(
+            "http://10.0.2.2:8080/i/1",
+            PayloadRouter.resolveHostUrl("http://localhost:8080/i/1", "http://10.0.2.2:3000"),
+        )
     }
 
     @Test

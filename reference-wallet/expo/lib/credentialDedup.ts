@@ -115,11 +115,42 @@ function dedupKeyFromSdJwt(
   }
 }
 
+function dedupKeyFromVcLd(
+  credential: string,
+  fallback: Pick<StoredCredential, 'issuerDid' | 'subjectDid' | 'type'>,
+): string {
+  try {
+    const parsed = JSON.parse(credential) as Record<string, unknown>
+    const rawIssuer = parsed.issuer
+    const issuerDid =
+      typeof rawIssuer === 'string'
+        ? rawIssuer
+        : rawIssuer && typeof rawIssuer === 'object' && typeof (rawIssuer as { id?: unknown }).id === 'string'
+          ? String((rawIssuer as { id: string }).id)
+          : fallback.issuerDid
+    const subject = (parsed.credentialSubject ?? {}) as Record<string, unknown>
+    const subjectDid = typeof subject.id === 'string' && subject.id ? subject.id : fallback.subjectDid
+    const t = parsed.type
+    const types = Array.isArray(t) ? t.map(String) : t ? [String(t)] : fallback.type
+    const typeKey = typeKeyFromVcTypes(types)
+    const stableId =
+      (typeof parsed.id === 'string' && parsed.id ? `id:${parsed.id}` : null) ??
+      pickIdentifier(subject) ??
+      `fp:${businessClaimsFingerprint(subject)}`
+    return `${issuerDid}|${subjectDid}|${typeKey}|${stableId}`
+  } catch {
+    return `${fallback.issuerDid}|${fallback.subjectDid}|${typeKeyFromVcTypes(fallback.type)}|`
+  }
+}
+
 export function credentialDedupKey(
   c: Pick<StoredCredential, 'format' | 'credential' | 'issuerDid' | 'subjectDid' | 'type'>,
 ): string {
   if (c.format === 'vc+sd-jwt') {
     return dedupKeyFromSdJwt(c.credential, c)
+  }
+  if (c.format === 'vc-ld') {
+    return dedupKeyFromVcLd(c.credential, c)
   }
   return dedupKeyFromVcJwt(c.credential, c)
 }

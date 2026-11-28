@@ -1,4 +1,5 @@
 import {
+  normalizePresentationRequest,
   type PresentationRequestParams,
   type PresentationRequestQrPayload,
   requestUrl,
@@ -7,13 +8,13 @@ import {
 import { networkErrorHint, resolveIssuerUrl } from './resolveIssuerUrl'
 import type { VerificationResponse } from './demoBackend'
 
-function resolveVerifierUrl(verifierUrl: string, fallbackBaseUrl: string): string {
+function resolveVerifierUrl(verifierUrl: string, fallbackBaseUrl?: string): string {
   return resolveIssuerUrl(verifierUrl, fallbackBaseUrl)
 }
 
 export async function fetchPresentationRequestFromQr(
   qr: PresentationRequestQrPayload,
-  fallbackBaseUrl: string,
+  fallbackBaseUrl?: string,
 ): Promise<PresentationRequestParams> {
   if (qr.presentationRequest) {
     return qr.presentationRequest
@@ -21,9 +22,16 @@ export async function fetchPresentationRequestFromQr(
   const base = resolveVerifierUrl(qr.verifierUrl, fallbackBaseUrl)
   const url = requestUrl(qr, base)
   try {
-    const res = await fetch(url)
-    if (!res.ok) throw new Error(`Verifier request HTTP ${res.status}`)
-    return (await res.json()) as PresentationRequestParams
+    const res = await fetch(url, { headers: { accept: 'application/json' } })
+    if (!res.ok) {
+      const errBody = (await res.json().catch(() => ({}))) as { error?: string; error_description?: string }
+      throw new Error(errBody.error_description ?? errBody.error ?? `Verifier request HTTP ${res.status}`)
+    }
+    const normalized = normalizePresentationRequest(await res.json(), base)
+    if (normalized.responseUri) {
+      normalized.responseUri = resolveVerifierUrl(normalized.responseUri, fallbackBaseUrl)
+    }
+    return normalized
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     if (msg.includes('Network request failed') || msg.includes('Failed to fetch')) {
@@ -33,16 +41,101 @@ export async function fetchPresentationRequestFromQr(
   }
 }
 
+function isDirectPostSubmission(
+  qr: PresentationRequestQrPayload,
+  requestParams?: PresentationRequestParams,
+): boolean {
+  if (requestParams?.responseMode === 'direct_post') return true
+  if (requestParams?.responseUri) return true
+  if (qr.verifyEndpoint?.includes('/oid4vp/response/')) return true
+  return false
+}
+
+function buildPresentationSubmission(
+  format: 'vc+jwt' | 'vc+sd-jwt' | 'vc-ld',
+  requestParams?: PresentationRequestParams,
+): string {
+  const definitionId = requestParams?.presentationDefinitionId ?? requestParams?.state ?? 'default'
+  const descriptorIds =
+    requestParams?.inputDescriptorIds && requestParams.inputDescriptorIds.length > 0
+      ? requestParams.inputDescriptorIds
+      : requestParams?.acceptedTypes && requestParams.acceptedTypes.length > 0
+        ? requestParams.acceptedTypes
+        : ['AnyCredential']
+  const descriptorFormat = format === 'vc-ld' ? 'ldp_vc' : format === 'vc+sd-jwt' ? 'vc+sd-jwt' : 'jwt_vc_json'
+  const submission = {
+    id: `submission-${Date.now()}`,
+    definition_id: definitionId,
+    descriptor_map: descriptorIds.map((id) => ({
+      id,
+      format: descriptorFormat,
+      path: format === 'vc-ld' ? '$.verifiableCredential[0]' : '$',
+    })),
+  }
+  return JSON.stringify(submission)
+}
+
 export async function submitPresentationToVerifier(
   qr: PresentationRequestQrPayload,
   presentation: string,
-  format: 'vc+jwt' | 'vc+sd-jwt',
+  format: 'vc+jwt' | 'vc+sd-jwt' | 'vc-ld',
   expectedNonce: string,
-  fallbackBaseUrl: string,
+  fallbackBaseUrl?: string,
+  requestParams?: PresentationRequestParams,
 ): Promise<VerificationResponse> {
   const base = resolveVerifierUrl(qr.verifierUrl, fallbackBaseUrl)
-  const url = verifyUrl(qr, base)
+  const directPost = isDirectPostSubmission(qr, requestParams)
+  const url = directPost && requestParams?.responseUri
+    ? resolveVerifierUrl(requestParams.responseUri, fallbackBaseUrl)
+    : verifyUrl(qr, base)
+
   try {
+    if (directPost) {
+      const formParts = [
+        `vp_token=${encodeURIComponent(presentation)}`,
+        `presentation_submission=${encodeURIComponent(buildPresentationSubmission(format, requestParams))}`,
+      ]
+      if (requestParams?.state) {
+        formParts.push(`state=${encodeURIComponent(requestParams.state)}`)
+      }
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/x-www-form-urlencoded',
+          accept: 'application/json',
+        },
+        body: formParts.join('&'),
+      })
+      const body = (await res.json().catch(() => ({}))) as {
+        status?: string
+        valid?: boolean
+        checks?: VerificationResponse['checks']
+        error?: string
+        error_description?: string
+      }
+      if (!res.ok) {
+        throw new Error(body.error_description ?? body.error ?? `Verify HTTP ${res.status}`)
+      }
+      if (typeof body.valid === 'boolean') {
+        return {
+          valid: body.valid,
+          checks: body.checks ?? [],
+        }
+      }
+      const accepted = body.status === 'accepted'
+      return {
+        valid: accepted,
+        checks: [
+          {
+            step: accepted
+              ? 'Presentation verified and accepted (OpenID4VP direct_post)'
+              : body.error_description ?? body.error ?? 'Presentation was not accepted by the verifier',
+            passed: accepted,
+          },
+        ],
+      }
+    }
+
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },

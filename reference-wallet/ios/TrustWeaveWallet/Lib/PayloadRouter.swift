@@ -6,6 +6,7 @@ import Foundation
 enum IncomingOffer {
     case trustWeaveDirect(issuerUrl: String, credentialEndpoint: String, studentId: String?)
     case oid4VciPreAuthorized(issuerBase: String, preAuthorizedCode: String, credentialConfigurationIds: [String])
+    case hostedClaim(baseUrl: String, offerCode: String)
 }
 
 struct PresentationRequestPayload {
@@ -81,7 +82,26 @@ enum PayloadRouter {
 
     static func parseIncomingOffer(_ raw: String) -> IncomingOffer? {
         if let oid = parseOid4VciOffer(raw) { return oid }
+        if let hosted = parseHostedClaimUrl(raw) { return hosted }
         return parseDirectOffer(raw)
+    }
+
+    static func parseHostedClaimUrl(_ raw: String) -> IncomingOffer? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://")),
+              let components = URLComponents(string: trimmed),
+              let scheme = components.scheme,
+              let host = components.host else {
+            return nil
+        }
+        let segments = components.path
+            .split(separator: "/", omittingEmptySubsequences: true)
+            .map(String.init)
+        guard segments.count == 2, segments[0] == "claim" else { return nil }
+        let code = segments[1].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !code.isEmpty else { return nil }
+        let port = components.port.map { ":\($0)" } ?? ""
+        return .hostedClaim(baseUrl: "\(scheme)://\(host)\(port)", offerCode: code)
     }
 
     private static func parseOid4VciOffer(_ raw: String) -> IncomingOffer? {
@@ -202,6 +222,8 @@ enum PayloadRouter {
             return clean
         }
         let port = (components.port ?? fb.port).map { ":\($0)" } ?? ""
-        return "\(scheme)://\(fbHost)\(port)"
+        let trimmedPath = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let pathPart = trimmedPath.isEmpty ? "" : "/\(trimmedPath)"
+        return "\(scheme)://\(fbHost)\(port)\(pathPart)"
     }
 }

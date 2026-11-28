@@ -44,8 +44,12 @@ object CredentialVerification {
         issuerPolicy: IssuerTrustPolicy = IssuerTrustPolicy.NONE,
         requireHolderKeyBinding: Boolean = false,
     ) {
-        if (format != "vc+jwt" && format != "vc+sd-jwt") reject("Unsupported credential format")
         if (compact.toByteArray(Charsets.UTF_8).size > MAX_BYTES) reject("Credential exceeds the 1 MiB import limit")
+        if (format == "vc-ld") {
+            verifyVcLdImport(compact, issuerPolicy, holderDid)
+            return
+        }
+        if (format != "vc+jwt" && format != "vc+sd-jwt") reject("Unsupported credential format")
         if (format == "vc+jwt" && compact.contains('~')) reject("SD-JWT cannot be imported as a plain VC-JWT")
         if (format == "vc+sd-jwt" && !compact.contains('~')) reject("SD-JWT serialization requires a separator")
 
@@ -180,6 +184,36 @@ object CredentialVerification {
             }
             collect(disclosure.value, 1)
             names.add(disclosure.name)
+        }
+    }
+
+    /**
+     * VC-LD credentials cannot be cryptographically signature-verified locally in this
+     * lightweight mobile profile, so we still fail closed on issuer trust and holder binding.
+     */
+    private fun verifyVcLdImport(
+        rawJson: String,
+        issuerPolicy: IssuerTrustPolicy,
+        holderDid: String,
+    ) {
+        val obj = try {
+            Json.parseToJsonElement(rawJson).jsonObject
+        } catch (_: Exception) {
+            reject("Credential JSON is malformed")
+        }
+        val issuerEl = obj["issuer"]
+        val issuerDid = when (issuerEl) {
+            is JsonPrimitive -> issuerEl.takeIf { it.isString }?.content
+            is JsonObject -> issuerEl.string("id")
+            else -> null
+        }?.takeIf { it.isNotEmpty() } ?: reject("Credential issuer is missing")
+
+        if (!issuerPolicy.isTrusted(issuerDid)) throw UntrustedIssuerException(issuerDid)
+
+        val subject = obj["credentialSubject"] as? JsonObject
+        val subjectId = subject?.string("id")?.takeIf { it.isNotEmpty() }
+        if (subjectId != null && subjectId != holderDid) {
+            reject("Credential is bound to $subjectId, not to this wallet's holder $holderDid")
         }
     }
 

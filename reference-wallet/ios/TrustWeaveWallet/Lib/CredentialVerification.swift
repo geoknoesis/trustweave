@@ -30,11 +30,15 @@ enum CredentialVerification {
         issuerPolicy: IssuerTrustPolicy = .none,
         requireHolderKeyBinding: Bool = false
     ) throws {
-        guard format == "vc+jwt" || format == "vc+sd-jwt" else {
-            throw CredentialVerificationError.rejected("Unsupported credential format.")
-        }
         guard compact.utf8.count <= maxBytes else {
             throw CredentialVerificationError.rejected("Credential exceeds the 1 MiB import limit.")
+        }
+        if format == "vc-ld" {
+            try verifyVcLdImport(rawJson: compact, issuerPolicy: issuerPolicy, holderDid: holderDid)
+            return
+        }
+        guard format == "vc+jwt" || format == "vc+sd-jwt" else {
+            throw CredentialVerificationError.rejected("Unsupported credential format.")
         }
         if format == "vc+jwt" && compact.contains("~") {
             throw CredentialVerificationError.rejected("SD-JWT cannot be imported as a plain VC-JWT.")
@@ -196,6 +200,38 @@ enum CredentialVerification {
                 throw CredentialVerificationError.rejected("Disclosure is not uniquely bound to the issuer signature.")
             }
             try collect(disclosure.value, depth: 1)
+        }
+    }
+
+    /// VC-LD credentials cannot be cryptographically signature-verified locally in this
+    /// lightweight mobile profile, so we still fail closed on issuer trust and holder binding.
+    private static func verifyVcLdImport(
+        rawJson: String,
+        issuerPolicy: IssuerTrustPolicy,
+        holderDid: String
+    ) throws {
+        guard let data = rawJson.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw CredentialVerificationError.rejected("Credential JSON is malformed.")
+        }
+        let issuerDid: String
+        if let s = obj["issuer"] as? String, !s.isEmpty {
+            issuerDid = s
+        } else if let issuerObj = obj["issuer"] as? [String: Any], let id = issuerObj["id"] as? String, !id.isEmpty {
+            issuerDid = id
+        } else {
+            throw CredentialVerificationError.rejected("Credential issuer is missing.")
+        }
+        let types = (obj["type"] as? [String]) ?? []
+        let titleHint = types.first(where: { $0 != "VerifiableCredential" }) ?? "Credential"
+        guard issuerPolicy.isTrusted(issuerDid) else {
+            throw UntrustedIssuerError(issuerDid: issuerDid, credentialTitle: titleHint)
+        }
+        if let subject = obj["credentialSubject"] as? [String: Any],
+           let subjectId = subject["id"] as? String,
+           !subjectId.isEmpty,
+           subjectId != holderDid {
+            throw CredentialVerificationError.rejected("This credential was issued to a different wallet identity.")
         }
     }
 

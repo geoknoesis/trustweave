@@ -100,9 +100,10 @@ export default function PresentScreen() {
         setCreds(freshCreds)
         const req =
           qr.presentationRequest ?? (await fetchPresentationRequestFromQr(qr, demoBackendBaseUrl))
+        const allowsVcLd = req.responseMode === 'direct_post' || Boolean(req.responseUri)
         const matching = freshCreds.filter(
           (c) =>
-            c.format !== 'vc-ld' &&
+            (allowsVcLd || c.format !== 'vc-ld') &&
             credentialMatchesRequest(c.type, req.acceptedTypes) &&
             isCredentialBoundToHolder(c, wallet.holder.did),
         )
@@ -167,14 +168,15 @@ export default function PresentScreen() {
 
   const matchingCreds = useMemo(() => {
     if (!state) return []
+    const allowsVcLd = request?.responseMode === 'direct_post' || Boolean(request?.responseUri)
     return request
       ? creds.filter(
           (c) =>
-            c.format !== 'vc-ld' &&
+            (allowsVcLd || c.format !== 'vc-ld') &&
             credentialMatchesRequest(c.type, request.acceptedTypes) &&
             isCredentialBoundToHolder(c, state.holder.did),
         )
-      : creds.filter((c) => c.format !== 'vc-ld' && isCredentialBoundToHolder(c, state.holder.did))
+      : creds.filter((c) => isCredentialBoundToHolder(c, state.holder.did))
   }, [creds, request, state])
 
   useEffect(() => {
@@ -252,7 +254,9 @@ export default function PresentScreen() {
       const [req, backendIssuers] = await Promise.all([
         verifierQr.presentationRequest
           ? Promise.resolve(verifierQr.presentationRequest)
-          : fetchPresentationRequestFromQr(verifierQr, demoBackendBaseUrl),
+          : request?.responseMode === 'direct_post' || request?.responseUri
+            ? Promise.resolve(request)
+            : fetchPresentationRequestFromQr(verifierQr, demoBackendBaseUrl),
         fetchBackendIssuers(),
       ])
       setRequest(req)
@@ -270,9 +274,10 @@ export default function PresentScreen() {
       const response = await submitPresentationToVerifier(
         verifierQr,
         vp,
-        chosen.format as 'vc+jwt' | 'vc+sd-jwt',
+        chosen.format,
         req.nonce,
         demoBackendBaseUrl,
+        req,
       )
       await recordWalletActivity({
         kind: 'shared',

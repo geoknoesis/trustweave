@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "expo lint",
     "test": "jest",
+    "test:e2e:live": "jest --runInBand lib/__tests__/liveSaasQrE2e.test.ts",
     "test:vendor": "mocha --forbid-only --reporter dot --timeout 30000 \"vendor/braces/test/*.js\" vendor/node-forge/tests/unit/index.js",
     "test:security": "node vendor/verify.cjs && node --test vendor/security.test.cjs"
   },

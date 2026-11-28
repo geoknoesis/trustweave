@@ -1,13 +1,12 @@
 package org.trustweave.hashicorpkms
 
-import com.bettercloud.vault.Vault
-import com.bettercloud.vault.VaultException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
 import org.trustweave.core.identifiers.KeyId
-import org.trustweave.hashicorpkms.HashiCorpKmsOptionKeys
 import org.trustweave.kms.Algorithm
 import org.trustweave.kms.KeyHandle
 import org.trustweave.kms.KeyManagementService
@@ -20,6 +19,8 @@ import org.trustweave.kms.util.EcdsaSignatureCodec
 import org.trustweave.kms.util.KmsErrorHandler
 import org.trustweave.kms.util.KmsInputValidator
 import java.util.Base64
+import java.util.Collections
+import java.util.LinkedHashMap
 import java.util.UUID
 
 /**
@@ -47,7 +48,7 @@ import java.util.UUID
  */
 class VaultKeyManagementService(
     private val config: VaultKmsConfig,
-    private val vaultClient: Vault = VaultKmsClientFactory.createClient(config),
+    private val vaultClient: VaultHttpClient = VaultKmsClientFactory.createClient(config),
 ) : KeyManagementService,
     AutoCloseable {
     companion object {
@@ -65,9 +66,109 @@ class VaultKeyManagementService(
                 Algorithm.RSA.RSA_3072,
                 Algorithm.RSA.RSA_4096,
             )
+
+        private const val LOCK_STRIPES = 256
+        private const val MAX_CACHED_KEY_METADATA = 4096
     }
 
     private val logger = LoggerFactory.getLogger(VaultKeyManagementService::class.java)
+
+    // Striped per-key mutexes to serialize create/delete for the same key name without
+    // unbounded map growth, closing the TOCTOU race between keyExists() and write().
+    private val keyMutexStripes = Array(LOCK_STRIPES) { Mutex() }
+
+    // Bounded LRU cache of Transit key name -> resolved Algorithm to avoid a redundant
+    // GET transit/keys/:name round trip on every sign() call.
+    private val keyAlgorithmCache: MutableMap<String, Algorithm> =
+        Collections.synchronizedMap(
+            object : LinkedHashMap<String, Algorithm>(64, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Algorithm>?): Boolean =
+                    size > MAX_CACHED_KEY_METADATA
+            },
+        )
+
+    private val canReauthenticateWithAppRole: Boolean =
+        config.token == null && !config.roleId.isNullOrBlank() && !config.secretId.isNullOrBlank()
+
+    private val authLock = Any()
+
+    @Volatile
+    private var activeClient: VaultHttpClient = vaultClient
+
+    @Volatile
+    private var leaseRefreshAtMs: Long? = VaultKmsClientFactory.consumeInitialLeaseRefresh(vaultClient)
+
+    private fun mutexForKey(keyName: String): Mutex =
+        keyMutexStripes[(keyName.hashCode() and 0x7fffffff) % LOCK_STRIPES]
+
+    /**
+     * Executes [block] against the current Vault client. When AppRole authentication is
+     * configured, proactively refreshes the client token past 80% of its lease duration and
+     * performs a single synchronized re-authentication + retry on HTTP 401/403 responses.
+     */
+    private inline fun <T> withVaultClient(block: (VaultHttpClient) -> T): T {
+        val client = currentClient()
+        return try {
+            val result = block(client)
+            val status = (result as? VaultLogicalResponse)?.statusCode
+            if (status == 401 || status == 403) {
+                if (canReauthenticateWithAppRole) {
+                    val refreshed = refreshAppRoleClient(failedClient = client)
+                    val retried = block(refreshed)
+                    val retryStatus = (retried as? VaultLogicalResponse)?.statusCode
+                    if (retryStatus == 401 || retryStatus == 403) {
+                        throw VaultHttpException("Vault returned HTTP $retryStatus", retryStatus)
+                    }
+                    retried
+                } else {
+                    throw VaultHttpException("Vault returned HTTP $status", status)
+                }
+            } else {
+                result
+            }
+        } catch (e: VaultHttpException) {
+            val httpCode = getHttpCode(e)
+            if (canReauthenticateWithAppRole && (httpCode == 401 || httpCode == 403)) {
+                val refreshed = refreshAppRoleClient(failedClient = client)
+                val retried = block(refreshed)
+                val retryStatus = (retried as? VaultLogicalResponse)?.statusCode
+                if (retryStatus == 401 || retryStatus == 403) {
+                    throw VaultHttpException("Vault returned HTTP $retryStatus", retryStatus)
+                }
+                retried
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private fun currentClient(): VaultHttpClient {
+        if (!canReauthenticateWithAppRole) return activeClient
+        val refreshAt = leaseRefreshAtMs ?: return activeClient
+        if (System.currentTimeMillis() < refreshAt) return activeClient
+        return refreshAppRoleClient(failedClient = activeClient)
+    }
+
+    private fun refreshAppRoleClient(failedClient: VaultHttpClient): VaultHttpClient =
+        synchronized(authLock) {
+            // Avoid thundering herd if another thread already refreshed the client.
+            val currentRefreshAt = leaseRefreshAtMs
+            if (activeClient !== failedClient &&
+                (currentRefreshAt == null || System.currentTimeMillis() < currentRefreshAt)
+            ) {
+                return activeClient
+            }
+            logger.debug("Re-authenticating HashiCorp Vault client via AppRole: address={}", config.address)
+            val authenticated =
+                VaultKmsClientFactory.createClientWithLease(
+                    config = config,
+                    httpClient = vaultClient.httpClient,
+                )
+            VaultKmsClientFactory.consumeInitialLeaseRefresh(authenticated.client)
+            activeClient = authenticated.client
+            leaseRefreshAtMs = authenticated.leaseRefreshAtMs
+            authenticated.client
+        }
 
     override suspend fun getSupportedAlgorithms(): Set<Algorithm> = SUPPORTED_ALGORITHMS
 
@@ -117,21 +218,26 @@ class VaultKeyManagementService(
 
                 val createPath = "${config.transitPath}/keys/$finalKeyName"
 
-                // Transit's key create is idempotent: writing to an existing name returns success
-                // and leaves the old key in place. Refuse so a caller never receives (and signs
-                // with) a pre-existing key while believing it generated a new one.
-                if (keyExists(createPath)) {
-                    logger.warn("Refusing to generate over an existing Vault Transit key: keyName={}", finalKeyName)
-                    return@withContext GenerateKeyResult.Failure.DuplicateKeyId(KeyId("${config.transitPath}/keys/$finalKeyName"))
-                }
+                val keyInfo =
+                    mutexForKey(finalKeyName).withLock {
+                        // Transit's key create is idempotent: writing to an existing name returns
+                        // success and leaves the old key in place. Serialize per key name and refuse
+                        // so a caller never receives (and signs with) a pre-existing key while
+                        // believing it generated a new one.
+                        if (keyExists(createPath)) {
+                            logger.warn("Refusing to generate over an existing Vault Transit key: keyName={}", finalKeyName)
+                            return@withContext GenerateKeyResult.Failure.DuplicateKeyId(
+                                KeyId("${config.transitPath}/keys/$finalKeyName"),
+                            )
+                        }
 
-                vaultClient.logical().write(createPath, createParams)
+                        withVaultClient { it.logical().write(createPath, createParams) }
 
-                logger.debug("Created key in Vault Transit: keyName={}, algorithm={}", finalKeyName, algorithm.name)
+                        logger.debug("Created key in Vault Transit: keyName={}, algorithm={}", finalKeyName, algorithm.name)
 
-                // Get public key
-                val keyInfoPath = "${config.transitPath}/keys/$finalKeyName"
-                val keyInfo = vaultClient.logical().read(keyInfoPath)
+                        // Get public key
+                        withVaultClient { it.logical().read(createPath) }
+                    }
 
                 val publicKeyPem =
                     VaultPublicKeyResponse.extract(keyInfo)
@@ -143,6 +249,9 @@ class VaultKeyManagementService(
 
                 // Convert PEM to JWK
                 val publicKeyJwk = AlgorithmMapping.publicKeyPemToJwk(publicKeyPem, algorithm)
+
+                // Cache resolved algorithm metadata
+                keyAlgorithmCache[finalKeyName] = algorithm
 
                 // Full key path for identification
                 val keyIdStr = "${config.transitPath}/keys/$finalKeyName"
@@ -157,7 +266,7 @@ class VaultKeyManagementService(
                         publicKeyJwk = publicKeyJwk,
                     ),
                 )
-            } catch (e: VaultException) {
+            } catch (e: VaultHttpException) {
                 val httpCode = getHttpCode(e)
                 val context =
                     KmsErrorHandler.createErrorContext(
@@ -173,7 +282,7 @@ class VaultKeyManagementService(
 
                 when (httpCode) {
                     400, 403 -> {
-                        logger.error("Invalid request to Vault Transit", context, e)
+                        logger.error("Invalid request to Vault Transit: context={}", context, e)
                         GenerateKeyResult.Failure.InvalidOptions(
                             algorithm = algorithm,
                             reason = "Invalid request to Vault: ${e.message ?: "Unknown error"}",
@@ -181,7 +290,7 @@ class VaultKeyManagementService(
                         )
                     }
                     404 -> {
-                        logger.error("Resource not found in Vault", context, e)
+                        logger.error("Resource not found in Vault: context={}", context, e)
                         GenerateKeyResult.Failure.Error(
                             algorithm = algorithm,
                             reason = "Resource not found in Vault: ${e.message ?: "Unknown error"}",
@@ -189,7 +298,7 @@ class VaultKeyManagementService(
                         )
                     }
                     401 -> {
-                        logger.error("Authentication failed with Vault", context, e)
+                        logger.error("Authentication failed with Vault: context={}", context, e)
                         GenerateKeyResult.Failure.Error(
                             algorithm = algorithm,
                             reason = "Authentication failed. Check Vault token: ${e.message ?: "Unknown error"}",
@@ -197,7 +306,7 @@ class VaultKeyManagementService(
                         )
                     }
                     else -> {
-                        logger.error("Failed to generate key in Vault Transit", context, e)
+                        logger.error("Failed to generate key in Vault Transit: context={}", context, e)
                         GenerateKeyResult.Failure.Error(
                             algorithm = algorithm,
                             reason = "Failed to generate key: ${e.message ?: "Unknown error"}",
@@ -209,11 +318,9 @@ class VaultKeyManagementService(
                 throw cancelled
             } catch (e: Exception) {
                 logger.error(
-                    "Unexpected error generating key in Vault Transit",
-                    mapOf(
-                        "algorithm" to algorithm.name,
-                        "vaultAddress" to config.address,
-                    ),
+                    "Unexpected error generating key in Vault Transit: algorithm={}, vaultAddress={}",
+                    algorithm.name,
+                    config.address,
                     e,
                 )
                 GenerateKeyResult.Failure.Error(
@@ -230,15 +337,16 @@ class VaultKeyManagementService(
                 val keyName = AlgorithmMapping.resolveKeyName(keyId.value, config)
                 val keyInfoPath = "${config.transitPath}/keys/$keyName"
 
-                val keyInfo = vaultClient.logical().read(keyInfoPath)
+                val keyInfo = withVaultClient { it.logical().read(keyInfoPath) }
 
                 if (keyInfo.data.isEmpty()) {
+                    keyAlgorithmCache.remove(keyName)
                     logger.debug("Key not found in Vault Transit: keyId={}", keyId.value)
                     return@withContext GetPublicKeyResult.Failure.KeyNotFound(keyId = keyId)
                 }
 
                 val keyType =
-                    keyInfo.data["type"] as? String
+                    keyInfo.getString("type")
                         ?: return@withContext GetPublicKeyResult.Failure.Error(
                             keyId = keyId,
                             reason = "Key type not found in Vault response",
@@ -259,6 +367,7 @@ class VaultKeyManagementService(
                         )
 
                 val publicKeyJwk = AlgorithmMapping.publicKeyPemToJwk(publicKeyPem, algorithm)
+                keyAlgorithmCache[keyName] = algorithm
 
                 GetPublicKeyResult.Success(
                     KeyHandle(
@@ -267,19 +376,20 @@ class VaultKeyManagementService(
                         publicKeyJwk = publicKeyJwk,
                     ),
                 )
-            } catch (e: VaultException) {
+            } catch (e: VaultHttpException) {
                 val httpCode = getHttpCode(e)
                 if (httpCode == 404) {
+                    runCatching { AlgorithmMapping.resolveKeyName(keyId.value, config) }
+                        .getOrNull()
+                        ?.let { keyAlgorithmCache.remove(it) }
                     logger.debug("Key not found in Vault Transit: keyId={}", keyId.value)
                     GetPublicKeyResult.Failure.KeyNotFound(keyId = keyId)
                 } else {
                     logger.error(
-                        "Failed to get public key from Vault Transit",
-                        mapOf(
-                            "keyId" to keyId.value,
-                            "httpCode" to (httpCode ?: "unknown"),
-                            "vaultAddress" to config.address,
-                        ),
+                        "Failed to get public key from Vault Transit: keyId={}, httpCode={}, vaultAddress={}",
+                        keyId.value,
+                        httpCode ?: "unknown",
+                        config.address,
                         e,
                     )
                     GetPublicKeyResult.Failure.Error(
@@ -292,11 +402,9 @@ class VaultKeyManagementService(
                 throw cancelled
             } catch (e: Exception) {
                 logger.error(
-                    "Unexpected error getting public key from Vault Transit",
-                    mapOf(
-                        "keyId" to keyId.value,
-                        "vaultAddress" to config.address,
-                    ),
+                    "Unexpected error getting public key from Vault Transit: keyId={}, vaultAddress={}",
+                    keyId.value,
+                    config.address,
                     e,
                 )
                 GetPublicKeyResult.Failure.Error(
@@ -337,29 +445,40 @@ class VaultKeyManagementService(
             try {
                 val keyName = AlgorithmMapping.resolveKeyName(keyId.value, config)
 
-                // Read the key's info exactly once; it decides both the signing algorithm and
-                // whether a caller-supplied algorithm is compatible with the key.
-                val keyInfo = vaultClient.logical().read("${config.transitPath}/keys/$keyName")
-                if (keyInfo == null || keyInfo.data.isNullOrEmpty()) {
-                    logger.debug("Key not found for signing in Vault Transit: keyId={}", keyId.value)
-                    return@withContext SignResult.Failure.KeyNotFound(keyId = keyId)
-                }
-                val keyType = keyInfo.data["type"] as? String
-                val keyAlgorithm = keyType?.let { AlgorithmMapping.fromVaultKeyType(it) }
+                // Use cached key algorithm metadata when present and compatible with the requested
+                // algorithm; refresh from Vault on cache miss or mismatch so recreated/rotated keys
+                // are picked up accurately while avoiding a GET transit/keys/:name per sign().
+                val cachedAlgorithm = keyAlgorithmCache[keyName]
+                val keyAlgorithm =
+                    if (cachedAlgorithm != null && (algorithm == null || algorithm.isCompatibleWith(cachedAlgorithm))) {
+                        cachedAlgorithm
+                    } else {
+                        val keyInfo = withVaultClient { it.logical().read("${config.transitPath}/keys/$keyName") }
+                        if (keyInfo.data.isEmpty()) {
+                            keyAlgorithmCache.remove(keyName)
+                            logger.debug("Key not found for signing in Vault Transit: keyId={}", keyId.value)
+                            return@withContext SignResult.Failure.KeyNotFound(keyId = keyId)
+                        }
+                        val keyType = keyInfo.getString("type")
+                        val resolved = keyType?.let { AlgorithmMapping.fromVaultKeyType(it) }
 
-                // Fail closed: a key whose type TrustWeave cannot map is never signed with,
-                // whether or not the caller named an algorithm.
-                if (keyAlgorithm == null) {
-                    logger.warn("Unmapped Vault key type: keyId={}, keyType={}", keyId.value, keyType)
-                    return@withContext SignResult.Failure.UnsupportedAlgorithm(
-                        keyId = keyId,
-                        requestedAlgorithm = algorithm,
-                        keyAlgorithm = Algorithm.Custom(keyType ?: "unknown"),
-                        reason =
-                            "Cannot determine signing algorithm for key: ${keyId.value} " +
-                                "(Vault key type '${keyType ?: "unknown"}' is not a supported signing type)",
-                    )
-                }
+                        // Fail closed: a key whose type TrustWeave cannot map is never signed with,
+                        // whether or not the caller named an algorithm.
+                        if (resolved == null) {
+                            keyAlgorithmCache.remove(keyName)
+                            logger.warn("Unmapped Vault key type: keyId={}, keyType={}", keyId.value, keyType)
+                            return@withContext SignResult.Failure.UnsupportedAlgorithm(
+                                keyId = keyId,
+                                requestedAlgorithm = algorithm,
+                                keyAlgorithm = Algorithm.Custom(keyType ?: "unknown"),
+                                reason =
+                                    "Cannot determine signing algorithm for key: ${keyId.value} " +
+                                        "(Vault key type '${keyType ?: "unknown"}' is not a supported signing type)",
+                            )
+                        }
+                        keyAlgorithmCache[keyName] = resolved
+                        resolved
+                    }
 
                 if (algorithm != null && !algorithm.isCompatibleWith(keyAlgorithm)) {
                     logger.warn(
@@ -397,9 +516,9 @@ class VaultKeyManagementService(
                     signParams["signature_algorithm"] = "pkcs1v15"
                 }
 
-                val signResponse = vaultClient.logical().write(signPath, signParams)
+                val signResponse = withVaultClient { it.logical().write(signPath, signParams) }
                 val signature =
-                    signResponse.data["signature"] as? String
+                    signResponse.getString("signature")
                         ?: return@withContext SignResult.Failure.Error(
                             keyId = keyId,
                             reason = "Signature not found in Vault response",
@@ -429,19 +548,20 @@ class VaultKeyManagementService(
                 )
 
                 SignResult.Success(signatureBytes)
-            } catch (e: VaultException) {
+            } catch (e: VaultHttpException) {
                 val httpCode = getHttpCode(e)
                 if (httpCode == 404) {
+                    runCatching { AlgorithmMapping.resolveKeyName(keyId.value, config) }
+                        .getOrNull()
+                        ?.let { keyAlgorithmCache.remove(it) }
                     logger.debug("Key not found for signing in Vault Transit: keyId={}", keyId.value)
                     SignResult.Failure.KeyNotFound(keyId = keyId)
                 } else {
                     logger.error(
-                        "Failed to sign data in Vault Transit",
-                        mapOf(
-                            "keyId" to keyId.value,
-                            "httpCode" to (httpCode ?: "unknown"),
-                            "vaultAddress" to config.address,
-                        ),
+                        "Failed to sign data in Vault Transit: keyId={}, httpCode={}, vaultAddress={}",
+                        keyId.value,
+                        httpCode ?: "unknown",
+                        config.address,
                         e,
                     )
                     SignResult.Failure.Error(
@@ -454,11 +574,9 @@ class VaultKeyManagementService(
                 throw cancelled
             } catch (e: Exception) {
                 logger.error(
-                    "Unexpected error signing data in Vault Transit",
-                    mapOf(
-                        "keyId" to keyId.value,
-                        "vaultAddress" to config.address,
-                    ),
+                    "Unexpected error signing data in Vault Transit: keyId={}, vaultAddress={}",
+                    keyId.value,
+                    config.address,
                     e,
                 )
                 SignResult.Failure.Error(
@@ -475,26 +593,30 @@ class VaultKeyManagementService(
                 val keyName = AlgorithmMapping.resolveKeyName(keyId.value, config)
                 val deletePath = "${config.transitPath}/keys/$keyName"
 
-                // Vault Transit doesn't support key deletion by default
-                // Keys can be rotated or archived, but deletion requires special configuration
-                // For now, we'll attempt to delete and return appropriate result
-                vaultClient.logical().delete(deletePath)
+                mutexForKey(keyName).withLock {
+                    // Vault Transit doesn't support key deletion by default
+                    // Keys can be rotated or archived, but deletion requires special configuration
+                    // For now, we'll attempt to delete and return appropriate result
+                    withVaultClient { it.logical().delete(deletePath) }
+                    keyAlgorithmCache.remove(keyName)
+                }
 
                 logger.info("Deleted key from Vault Transit: keyId={}", keyId.value)
                 DeleteKeyResult.Deleted
-            } catch (e: VaultException) {
+            } catch (e: VaultHttpException) {
                 val httpCode = getHttpCode(e)
                 if (httpCode == 404) {
+                    runCatching { AlgorithmMapping.resolveKeyName(keyId.value, config) }
+                        .getOrNull()
+                        ?.let { keyAlgorithmCache.remove(it) }
                     logger.debug("Key not found for deletion in Vault Transit: keyId={}", keyId.value)
                     DeleteKeyResult.NotFound
                 } else {
                     logger.error(
-                        "Failed to delete key from Vault Transit",
-                        mapOf(
-                            "keyId" to keyId.value,
-                            "httpCode" to (httpCode ?: "unknown"),
-                            "vaultAddress" to config.address,
-                        ),
+                        "Failed to delete key from Vault Transit: keyId={}, httpCode={}, vaultAddress={}",
+                        keyId.value,
+                        httpCode ?: "unknown",
+                        config.address,
                         e,
                     )
                     DeleteKeyResult.Failure.Error(
@@ -509,11 +631,9 @@ class VaultKeyManagementService(
                 throw cancelled
             } catch (e: Exception) {
                 logger.error(
-                    "Unexpected error deleting key from Vault Transit",
-                    mapOf(
-                        "keyId" to keyId.value,
-                        "vaultAddress" to config.address,
-                    ),
+                    "Unexpected error deleting key from Vault Transit: keyId={}, vaultAddress={}",
+                    keyId.value,
+                    config.address,
                     e,
                 )
                 DeleteKeyResult.Failure.Error(
@@ -546,18 +666,18 @@ class VaultKeyManagementService(
     /** True when a Transit key already exists at [path]; a 404 or an empty read means it does not. */
     private fun keyExists(path: String): Boolean =
         try {
-            val info = vaultClient.logical().read(path)
-            info != null && !info.data.isNullOrEmpty()
-        } catch (e: VaultException) {
+            val info = withVaultClient { it.logical().read(path) }
+            info.data.isNotEmpty()
+        } catch (e: VaultHttpException) {
             if (getHttpCode(e) == 404) false else throw e
         }
 
     /**
-     * Extracts the HTTP status code from a VaultException. The driver exposes it as
-     * `getHttpStatusCode()` (field `httpStatusCode`, 0 when the exception was not built from a
-     * response); the message is only a fallback for that case.
+     * Extracts the HTTP status code from a [VaultHttpException]. Returns the exact HTTP status
+     * code reported by OkHttp when positive; message matching is only a fallback for non-HTTP
+     * errors (status == 0).
      */
-    private fun getHttpCode(e: VaultException): Int? {
+    private fun getHttpCode(e: VaultHttpException): Int? {
         val status = e.httpStatusCode
         if (status > 0) return status
         val message = e.message ?: ""
@@ -570,6 +690,10 @@ class VaultKeyManagementService(
     }
 
     override fun close() {
-        // Vault client doesn't need explicit closing, but we can add cleanup if needed
+        keyAlgorithmCache.clear()
+        activeClient.close()
+        if (activeClient !== vaultClient) {
+            vaultClient.close()
+        }
     }
 }

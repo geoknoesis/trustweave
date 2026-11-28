@@ -90,8 +90,8 @@ class Oidc4VpServiceTest {
     @Test
     fun `test parseAuthorizationUrl with valid openid4vp URL`() =
         runBlocking {
-            val requestUri = "${mockWebServer.url("/request")}"
-            val responseUri = "${mockWebServer.url("/response")}"
+            val requestUri = "http://127.0.0.1:${mockWebServer.port}/request"
+            val responseUri = "http://127.0.0.1:${mockWebServer.port}/response"
 
             // Mock authorization request response
             val authRequestJson =
@@ -143,7 +143,7 @@ class Oidc4VpServiceTest {
     @Test
     fun `test parseAuthorizationUrl with HTTP error response throws exception`(): Unit =
         runBlocking {
-            val requestUri = "${mockWebServer.url("/request")}"
+            val requestUri = "http://127.0.0.1:${mockWebServer.port}/request"
 
             mockWebServer.enqueue(
                 MockResponse()
@@ -252,8 +252,8 @@ class Oidc4VpServiceTest {
     fun `test submitPermissionResponse with valid response`() =
         runBlocking {
             // First, parse an authorization URL which stores the permission request
-            val requestUri = "${mockWebServer.url("/request")}"
-            val responseUri = "${mockWebServer.url("/response")}"
+            val requestUri = "http://127.0.0.1:${mockWebServer.port}/request"
+            val responseUri = "http://127.0.0.1:${mockWebServer.port}/response"
 
             // Mock authorization request response
             val authRequestJson =
@@ -322,8 +322,8 @@ class Oidc4VpServiceTest {
     @Test
     fun `submitPermissionResponse sends presentation_submission as a JSON form field`() =
         runBlocking {
-            val requestUri = "${mockWebServer.url("/request")}"
-            val responseUri = "${mockWebServer.url("/response")}"
+            val requestUri = "http://127.0.0.1:${mockWebServer.port}/request"
+            val responseUri = "http://127.0.0.1:${mockWebServer.port}/response"
 
             val presentationDefinition =
                 buildJsonObject {
@@ -398,7 +398,7 @@ class Oidc4VpServiceTest {
     @Test
     fun `test fetchVerifierMetadata with valid verifier`() =
         runBlocking {
-            val verifierUrl = "${mockWebServer.url("")}"
+            val verifierUrl = "http://127.0.0.1:${mockWebServer.port}"
 
             val metadataJson =
                 buildJsonObject {
@@ -424,7 +424,7 @@ class Oidc4VpServiceTest {
     @Test
     fun `test fetchVerifierMetadata with HTTP error throws exception`(): Unit =
         runBlocking {
-            val verifierUrl = "${mockWebServer.url("")}"
+            val verifierUrl = "http://127.0.0.1:${mockWebServer.port}"
 
             mockWebServer.enqueue(
                 MockResponse()
@@ -514,7 +514,7 @@ class Oidc4VpServiceTest {
     @Test
     fun `vp_token aud falls back to response endpoint when client_id is absent`() =
         runBlocking {
-            val responseUri = "${mockWebServer.url("/response")}"
+            val responseUri = "http://127.0.0.1:${mockWebServer.port}/response"
             val authRequest =
                 org.trustweave.credential.oidc4vp.models.AuthorizationRequest(
                     responseUri = responseUri,
@@ -724,7 +724,7 @@ class Oidc4VpServiceTest {
     fun `signed request object claims take precedence and URL params do not override them`() =
         runBlocking {
             val ecKey = ECKeyGenerator(Curve.P_256).keyID("verifier-key").generate()
-            val responseUri = "${mockWebServer.url("/response")}"
+            val responseUri = "http://127.0.0.1:${mockWebServer.port}/response"
 
             val requestObject =
                 signedRequestObject(
@@ -739,9 +739,9 @@ class Oidc4VpServiceTest {
                     .setHeader("Content-Type", "application/oauth-authz-req+jwt"),
             )
 
-            val requestUri = "${mockWebServer.url("/request")}"
+            val requestUri = "http://127.0.0.1:${mockWebServer.port}/request"
             val authorizationUrl =
-                "openid4vp://authorize?client_id=url-client&nonce=url-nonce&state=url-state&request_uri=$requestUri"
+                "openid4vp://authorize?client_id=jwt-client&nonce=url-nonce&state=url-state&request_uri=$requestUri"
 
             val permissionRequest = service.parseAuthorizationUrl(authorizationUrl)
 
@@ -758,7 +758,7 @@ class Oidc4VpServiceTest {
                 JWTClaimsSet
                     .Builder()
                     .claim("client_id", "jwt-client")
-                    .claim("response_uri", "${mockWebServer.url("/response")}")
+                    .claim("response_uri", "http://127.0.0.1:${mockWebServer.port}/response")
                     .build()
             mockWebServer.enqueue(
                 MockResponse()
@@ -767,7 +767,7 @@ class Oidc4VpServiceTest {
                     .setHeader("Content-Type", "application/oauth-authz-req+jwt"),
             )
 
-            val requestUri = "${mockWebServer.url("/request")}"
+            val requestUri = "http://127.0.0.1:${mockWebServer.port}/request"
             val authorizationUrl = "openid4vp://authorize?request_uri=$requestUri"
 
             assertFailsWith<Oidc4VpException.AuthorizationRequestFetchFailed> {
@@ -785,7 +785,7 @@ class Oidc4VpServiceTest {
                 signedRequestObject(
                     signingKey = signingKey,
                     advertisedKey = otherKey, // jwks advertises a different key
-                    responseUri = "${mockWebServer.url("/response")}",
+                    responseUri = "http://127.0.0.1:${mockWebServer.port}/response",
                 )
             mockWebServer.enqueue(
                 MockResponse()
@@ -794,11 +794,64 @@ class Oidc4VpServiceTest {
                     .setHeader("Content-Type", "application/oauth-authz-req+jwt"),
             )
 
-            val requestUri = "${mockWebServer.url("/request")}"
+            val requestUri = "http://127.0.0.1:${mockWebServer.port}/request"
             val authorizationUrl = "openid4vp://authorize?request_uri=$requestUri"
 
             assertFailsWith<Oidc4VpException.AuthorizationRequestFetchFailed> {
                 service.parseAuthorizationUrl(authorizationUrl)
+            }
+        }
+
+    @Test
+    fun `request object for x509_san_dns and verifier_attestation fails closed even with self-attested jwks`(): Unit =
+        runBlocking {
+            val signingKey = ECKeyGenerator(Curve.P_256).keyID("attacker-key").generate()
+            val cases =
+                listOf(
+                    Triple("verifier.example.com", "x509_san_dns", "explicit x509_san_dns"),
+                    Triple("x509_san_dns:verifier.example.com", null, "prefixed x509_san_dns"),
+                    Triple("verifier.example.com", "verifier_attestation", "explicit verifier_attestation"),
+                    Triple("verifier_attestation:verifier.example.com", null, "prefixed verifier_attestation"),
+                )
+            for ((clientId, scheme, label) in cases) {
+                val claimsBuilder =
+                    JWTClaimsSet
+                        .Builder()
+                        .claim("client_id", clientId)
+                        .claim("response_uri", "http://127.0.0.1:${mockWebServer.port}/response")
+                        .claim("nonce", "nonce-haip")
+                        .claim("client_metadata", mapOf("jwks" to mapOf("keys" to listOf(signingKey.toPublicJWK().toJSONObject()))))
+                if (scheme != null) {
+                    claimsBuilder.claim("client_id_scheme", scheme)
+                }
+                val jwt =
+                    com.nimbusds.jwt
+                        .SignedJWT(
+                            com.nimbusds.jose.JWSHeader
+                                .Builder(com.nimbusds.jose.JWSAlgorithm.ES256)
+                                .type(com.nimbusds.jose.JOSEObjectType("oauth-authz-req+jwt"))
+                                .keyID(signingKey.keyID)
+                                .build(),
+                            claimsBuilder.build(),
+                        ).apply { sign(com.nimbusds.jose.crypto.ECDSASigner(signingKey)) }
+                        .serialize()
+
+                mockWebServer.enqueue(
+                    MockResponse()
+                        .setResponseCode(200)
+                        .setBody(jwt)
+                        .setHeader("Content-Type", "application/oauth-authz-req+jwt"),
+                )
+                val requestUri = "http://127.0.0.1:${mockWebServer.port}/request-$label".replace(" ", "-")
+                val ex =
+                    assertFailsWith<Oidc4VpException.AuthorizationRequestFetchFailed>(label) {
+                        service.parseAuthorizationUrl("openid4vp://authorize?request_uri=$requestUri")
+                    }
+                assertTrue(
+                    ex.reason.contains("trust anchors", ignoreCase = true) ||
+                        ex.reason.contains("refused", ignoreCase = true),
+                    "Expected fail-closed trust-anchor refusal for $label, got: ${ex.reason}",
+                )
             }
         }
 
@@ -851,9 +904,9 @@ class Oidc4VpServiceTest {
     ): org.trustweave.credential.oidc4vp.models.PermissionRequest {
         val authRequest =
             org.trustweave.credential.oidc4vp.models.AuthorizationRequest(
-                responseUri = "${mockWebServer.url("/response")}",
+                responseUri = "http://127.0.0.1:${mockWebServer.port}/response",
                 clientId = "test-client",
-                requestUri = "${mockWebServer.url("/request")}",
+                requestUri = "http://127.0.0.1:${mockWebServer.port}/request",
                 presentationDefinition = presentationDefinition,
                 nonce = nonce,
                 state = "test-state",
@@ -862,11 +915,176 @@ class Oidc4VpServiceTest {
         return org.trustweave.credential.oidc4vp.models.PermissionRequest(
             requestId = UUID.randomUUID().toString(),
             authorizationRequest = authRequest,
-            verifierUrl = "${mockWebServer.url("")}",
+            verifierUrl = "http://127.0.0.1:${mockWebServer.port}",
             requestedCredentialTypes = listOf("PersonCredential"),
             requestedClaims = emptyMap(),
         )
     }
+
+    @Test
+    fun `submitPermissionResponse fails closed when response_mode is direct_post_jwt`() =
+        runBlocking<Unit> {
+            val requestUri = "http://127.0.0.1:${mockWebServer.port}/request-jarm"
+            val responseUri = "http://127.0.0.1:${mockWebServer.port}/response-jarm"
+            val authRequestJson =
+                buildJsonObject {
+                    put("response_uri", responseUri)
+                    put("response_mode", "direct_post.jwt")
+                    put("client_id", "test-client")
+                    put("nonce", "test-nonce-jarm")
+                    put("state", "test-state-jarm")
+                }
+            mockWebServer.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBody(authRequestJson.toString())
+                    .setHeader("Content-Type", "application/json"),
+            )
+            val permissionRequest =
+                service.parseAuthorizationUrl("openid4vp://authorize?client_id=test-client&request_uri=$requestUri")
+            val permissionResponse =
+                service.createPermissionResponse(
+                    permissionRequest = permissionRequest,
+                    selectedCredentials =
+                        listOf(
+                            PresentableCredential(
+                                credentialId = "cred-1",
+                                credential = createTestCredential(),
+                                credentialType = "PersonCredential",
+                            ),
+                        ),
+                    holderDid = holderDid,
+                    keyId = keyId,
+                )
+
+            val ex =
+                assertFailsWith<Oidc4VpException.PresentationSubmissionFailed> {
+                    service.submitPermissionResponse(permissionResponse)
+                }
+            assertTrue(
+                ex.reason.contains("direct_post.jwt", ignoreCase = true) &&
+                    ex.reason.contains("JWE", ignoreCase = true),
+                "Expected explicit direct_post.jwt JWE error, got: ${ex.reason}",
+            )
+            // Must not have made a POST request to response_uri
+            assertEquals(1, mockWebServer.requestCount)
+        }
+
+    @Test
+    fun `plain-JSON request_uri with OID4VP 1_0 prefixed client_id fails closed including under haipMode`(): Unit =
+        runBlocking {
+            val haipService =
+                Oidc4VpService(
+                    kms = kms,
+                    httpClient = okhttp3.OkHttpClient(),
+                    haipMode = true,
+                )
+            val presentationDefinition =
+                buildJsonObject {
+                    put("id", "pd-haip")
+                    put("input_descriptors", JsonArray(emptyList()))
+                }
+
+            val prefixedClientIds =
+                listOf(
+                    "x509_san_dns:evil.example",
+                    "decentralized_identifier:did:web:evil.example",
+                    "verifier_attestation:evil.example",
+                )
+
+            for (prefixedClientId in prefixedClientIds) {
+                for ((modeLabel, targetService) in listOf("non-HAIP" to service, "HAIP" to haipService)) {
+                    // Case 1: prefixed client_id in URL query only, plain-JSON response omits client_id and client_id_scheme
+                    val requestUriUrlOnly = "http://127.0.0.1:${mockWebServer.port}/req-url-$modeLabel"
+                    val jsonWithoutClientId =
+                        buildJsonObject {
+                            put("response_uri", "http://127.0.0.1:${mockWebServer.port}/response")
+                            put("response_mode", "direct_post")
+                            put("nonce", "nonce-123")
+                            put("presentation_definition", presentationDefinition)
+                        }
+                    mockWebServer.enqueue(
+                        MockResponse()
+                            .setResponseCode(200)
+                            .setBody(jsonWithoutClientId.toString())
+                            .setHeader("Content-Type", "application/json"),
+                    )
+                    assertFailsWith<Oidc4VpException.AuthorizationRequestFetchFailed>(
+                        "URL-prefixed $prefixedClientId must fail closed in $modeLabel mode",
+                    ) {
+                        targetService.parseAuthorizationUrl(
+                            "openid4vp://authorize?client_id=$prefixedClientId&request_uri=$requestUriUrlOnly",
+                        )
+                    }
+
+                    // Case 2: prefixed client_id in plain-JSON response body (with no client_id_scheme)
+                    val requestUriBody = "http://127.0.0.1:${mockWebServer.port}/req-body-$modeLabel"
+                    val jsonWithPrefixedClientId =
+                        buildJsonObject {
+                            put("client_id", prefixedClientId)
+                            put("response_uri", "http://127.0.0.1:${mockWebServer.port}/response")
+                            put("response_mode", "direct_post")
+                            put("nonce", "nonce-123")
+                            put("presentation_definition", presentationDefinition)
+                        }
+                    mockWebServer.enqueue(
+                        MockResponse()
+                            .setResponseCode(200)
+                            .setBody(jsonWithPrefixedClientId.toString())
+                            .setHeader("Content-Type", "application/json"),
+                    )
+                    assertFailsWith<Oidc4VpException.AuthorizationRequestFetchFailed>(
+                        "Body-prefixed $prefixedClientId must fail closed in $modeLabel mode",
+                    ) {
+                        targetService.parseAuthorizationUrl(
+                            "openid4vp://authorize?request_uri=$requestUriBody",
+                        )
+                    }
+                }
+            }
+        }
+
+    @Test
+    fun `haipMode rejects plain-JSON request_uri even for non-prefixed client_id`(): Unit =
+        runBlocking {
+            val haipService =
+                Oidc4VpService(
+                    kms = kms,
+                    httpClient = okhttp3.OkHttpClient(),
+                    haipMode = true,
+                )
+            val requestUri = "http://127.0.0.1:${mockWebServer.port}/req-haip-plain"
+            val plainJson =
+                buildJsonObject {
+                    put("client_id", "plain-client")
+                    put("response_uri", "http://127.0.0.1:${mockWebServer.port}/response")
+                    put("response_mode", "direct_post")
+                    put("nonce", "nonce-123")
+                    put(
+                        "presentation_definition",
+                        buildJsonObject {
+                            put("id", "pd-haip")
+                            put("input_descriptors", JsonArray(emptyList()))
+                        },
+                    )
+                }
+            mockWebServer.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBody(plainJson.toString())
+                    .setHeader("Content-Type", "application/json"),
+            )
+            val ex =
+                assertFailsWith<Oidc4VpException.HaipViolationException> {
+                    haipService.parseAuthorizationUrl(
+                        "openid4vp://authorize?client_id=plain-client&request_uri=$requestUri",
+                    )
+                }
+            assertTrue(
+                ex.violations.any { it.field == "request_uri" },
+                "Expected HAIP signed request_uri violation, got: ${ex.violations}",
+            )
+        }
 
     private fun createTestCredential(
         id: String = "https://example.com/credential/1",

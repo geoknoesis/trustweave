@@ -68,8 +68,9 @@ class MdocRevocationPolicyTest {
                                     "algorithm" to "Ed25519",
                                 ),
                         ),
+                    credentialStatus = CredentialStatus(StatusListId("https://status.example/1#5"), "StatusList2021Entry"),
                 ),
-            ).copy(credentialStatus = CredentialStatus(StatusListId("https://status.example/1#5"), "StatusList2021Entry"))
+            )
 
     private fun engineWith(checker: CredentialStatusChecker) = MdocProofEngine(kms, checker, optIn)
 
@@ -121,6 +122,26 @@ class MdocRevocationPolicyTest {
                 .shouldBeInstanceOf<VerificationResult.Invalid.Revoked>()
             engineWith(checker { CredentialStatusCheckResult.Suspended("hold") })
                 .verify(vc, VerificationOptions())
-                .shouldBeInstanceOf<VerificationResult.Invalid>()
+                .shouldBeInstanceOf<VerificationResult.Invalid.Suspended>()
+        }
+
+    @Test
+    fun `missing statusChecker fails closed by default on status-bearing mDoc`() =
+        runBlocking<Unit> {
+            val vc = statusBearingCredential()
+            val noCheckerEngine = MdocProofEngine(kms, statusChecker = null, config = optIn)
+            noCheckerEngine
+                .verify(vc, VerificationOptions(checkRevocation = true, revocationFailurePolicy = RevocationFailurePolicy.FAIL_CLOSED))
+                .shouldBeInstanceOf<VerificationResult.Invalid.RevocationCheckFailed>()
+        }
+
+    @Test
+    fun `stripping unsigned envelope credentialStatus cannot bypass signed MSO revocation`() =
+        runBlocking<Unit> {
+            val vc = statusBearingCredential()
+            val stripped = vc.copy(credentialStatus = null)
+            engineWith(checker { CredentialStatusCheckResult.Revoked("compromised") })
+                .verify(stripped, VerificationOptions(checkRevocation = true))
+                .shouldBeInstanceOf<VerificationResult.Invalid.Revoked>()
         }
 }

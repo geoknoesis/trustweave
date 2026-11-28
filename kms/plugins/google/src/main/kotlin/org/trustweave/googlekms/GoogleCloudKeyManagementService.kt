@@ -10,6 +10,7 @@ import com.google.cloud.kms.v1.KeyRingName
 import com.google.protobuf.ByteString
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
 import org.trustweave.core.identifiers.KeyId
@@ -74,12 +75,14 @@ class GoogleCloudKeyManagementService(
 
         // Fetch fresh metadata
         val cryptoKey =
-            kmsClient.getCryptoKey(
-                com.google.cloud.kms.v1.GetCryptoKeyRequest
-                    .newBuilder()
-                    .setName(resolvedKeyName)
-                    .build(),
-            )
+            runInterruptible {
+                kmsClient.getCryptoKey(
+                    com.google.cloud.kms.v1.GetCryptoKeyRequest
+                        .newBuilder()
+                        .setName(resolvedKeyName)
+                        .build(),
+                )
+            }
 
         // Cache with TTL if configured
         val ttlSeconds = config.cacheTtlSeconds
@@ -90,9 +93,22 @@ class GoogleCloudKeyManagementService(
                 CacheEntry.permanent(cryptoKey)
             }
         keyMetadataCache[resolvedKeyName] = cacheEntryNew
+        evictMetadataCacheIfNeeded()
 
         logger.debug("Cached key metadata: keyName={}, ttlSeconds={}", resolvedKeyName, ttlSeconds)
         return cryptoKey
+    }
+
+    private fun evictMetadataCacheIfNeeded() {
+        if (keyMetadataCache.size <= MAX_METADATA_CACHE_ENTRIES) return
+        keyMetadataCache.entries.removeIf { it.value.isExpired() }
+        if (keyMetadataCache.size > MAX_METADATA_CACHE_ENTRIES) {
+            val excess = keyMetadataCache.size - MAX_METADATA_CACHE_ENTRIES
+            keyMetadataCache.entries
+                .sortedBy { it.value.timestampMillis }
+                .take(excess)
+                .forEach { keyMetadataCache.remove(it.key, it.value) }
+        }
     }
 
     /**
@@ -135,6 +151,9 @@ class GoogleCloudKeyManagementService(
                 runCatching { AlgorithmMapping.toGoogleKmsAlgorithm(algorithm) }
                     .isSuccess
             }
+
+        /** Maximum number of entries kept in [keyMetadataCache] to prevent unbounded memory growth. */
+        const val MAX_METADATA_CACHE_ENTRIES = 1024
     }
 
     override suspend fun getSupportedAlgorithms(): Set<Algorithm> = SUPPORTED_ALGORITHMS
@@ -512,12 +531,14 @@ class GoogleCloudKeyManagementService(
             try {
                 // Get the key to find the primary version
                 val cryptoKey =
-                    kmsClient.getCryptoKey(
-                        com.google.cloud.kms.v1.GetCryptoKeyRequest
-                            .newBuilder()
-                            .setName(resolvedKeyName)
-                            .build(),
-                    )
+                    runInterruptible {
+                        kmsClient.getCryptoKey(
+                            com.google.cloud.kms.v1.GetCryptoKeyRequest
+                                .newBuilder()
+                                .setName(resolvedKeyName)
+                                .build(),
+                        )
+                    }
 
                 val primaryVersionName = cryptoKey.primary.name
 

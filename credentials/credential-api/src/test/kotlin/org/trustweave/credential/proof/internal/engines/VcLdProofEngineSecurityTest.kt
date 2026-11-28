@@ -158,9 +158,10 @@ class VcLdProofEngineSecurityTest {
 
             val proof = credential.proof as CredentialProof.LinkedDataProof
             assertTrue(proof.type == "JsonWebSignature2020")
+            val jws = (proof.additionalProperties["jws"] as? JsonPrimitive)?.content.orEmpty()
             assertTrue(
-                proof.proofValue.matches(Regex("^[A-Za-z0-9_-]+\\.\\.[A-Za-z0-9_-]+$")),
-                "proofValue must be a detached JWS (header..signature), got: ${proof.proofValue.take(40)}",
+                jws.matches(Regex("^[A-Za-z0-9_-]+\\.\\.[A-Za-z0-9_-]+$")),
+                "jws must be a detached JWS (header..signature), got: ${jws.take(40)}",
             )
             assertTrue(
                 CredentialConstants.SecuritySuites.JSON_WEB_SIGNATURE_2020_V1 in credential.context,

@@ -48,6 +48,9 @@ internal class DefaultJsonWebSignature2020Adapter : SignatureVerificationPort {
 
     /**
      * Verify a detached-payload JWS. Re-attaches [payloadBytes] as the payload before verify.
+     *
+     * Supports RFC 7797 unencoded payloads (`b64: false` with `"b64"` in `crit`, required by
+     * W3C JsonWebSignature2020) as well as legacy base64url-encoded detached payloads.
      */
     fun verifyDetachedJws(
         detachedJws: String,
@@ -61,11 +64,22 @@ internal class DefaultJsonWebSignature2020Adapter : SignatureVerificationPort {
                 return false
             }
             val header = JWSHeader.parse(Base64URL(parts[0]))
-            val payloadBase64 = Base64URL.encode(payloadBytes).toString()
+            val isUnencodedPayload = !header.isBase64URLEncodePayload
+            if (isUnencodedPayload && (header.criticalParams == null || "b64" !in header.criticalParams)) {
+                logger.warn("Invalid RFC 7797 JWS header: b64=false requires 'b64' in crit")
+                return false
+            }
+            val signingInput: ByteArray =
+                if (isUnencodedPayload) {
+                    "${parts[0]}.".toByteArray(Charsets.US_ASCII) + payloadBytes
+                } else {
+                    val payloadBase64 = Base64URL.encode(payloadBytes).toString()
+                    "${parts[0]}.$payloadBase64".toByteArray(Charsets.US_ASCII)
+                }
 
             when {
                 header.algorithm == JWSAlgorithm.EdDSA ->
-                    verifyEd25519(parts[0], payloadBase64, parts[2], verificationMethod)
+                    verifyEd25519(signingInput, parts[2], verificationMethod)
                 header.algorithm in
                     setOf(
                         JWSAlgorithm.ES256,
@@ -74,9 +88,8 @@ internal class DefaultJsonWebSignature2020Adapter : SignatureVerificationPort {
                         JWSAlgorithm.ES512,
                     )
                 -> {
-                    val jwsObject = JWSObject.parse("${parts[0]}.$payloadBase64.${parts[2]}")
                     val verifier = buildEcdsaVerifier(header.algorithm, verificationMethod) ?: return false
-                    jwsObject.verify(verifier)
+                    verifier.verify(header, signingInput, Base64URL(parts[2]))
                 }
                 else -> {
                     logger.warn("Unsupported JWS algorithm for JsonWebSignature2020: {}", header.algorithm)
@@ -92,12 +105,11 @@ internal class DefaultJsonWebSignature2020Adapter : SignatureVerificationPort {
     /**
      * Verify an EdDSA (Ed25519) JWS signature with the Java Security API.
      *
-     * The JWS signing input is `ASCII(BASE64URL(header) || '.' || BASE64URL(payload))`.
-     * Fail-closed: any error (unsupported key, malformed signature) yields `false`.
+     * Supports both RFC 7797 (`b64: false`) unencoded signing inputs and standard base64url
+     * signing inputs. Fail-closed: any error yields `false`.
      */
     private fun verifyEd25519(
-        headerBase64: String,
-        payloadBase64: String,
+        signingInput: ByteArray,
         signatureBase64: String,
         verificationMethod: VerificationMethod,
     ): Boolean {
@@ -115,7 +127,6 @@ internal class DefaultJsonWebSignature2020Adapter : SignatureVerificationPort {
                 logger.warn("Invalid Ed25519 signature length: {}", signatureBytes.size)
                 return false
             }
-            val signingInput = "$headerBase64.$payloadBase64".toByteArray(Charsets.US_ASCII)
             val signature = java.security.Signature.getInstance("Ed25519")
             signature.initVerify(publicKey)
             signature.update(signingInput)
@@ -172,14 +183,15 @@ internal class DefaultJsonWebSignature2020Adapter : SignatureVerificationPort {
                     null
                 } else {
                     val ecKey = ECKey.Builder(curve, Base64URL(x), Base64URL(y)).build()
+                    val deferredCrit = setOf("b64")
                     if (algorithm == JWSAlgorithm.ES256K) {
                         // secp256k1 was removed from the JDK's SunEC provider (JDK 16+):
                         // both key construction and signature verification must go through
                         // Bouncy Castle (bcprov is a declared dependency of this module).
                         val bc = bouncyCastleProvider()
-                        ECDSAVerifier(ecKey.toECPublicKey(bc)).apply { jcaContext.provider = bc }
+                        ECDSAVerifier(ecKey.toECPublicKey(bc), deferredCrit).apply { jcaContext.provider = bc }
                     } else {
-                        ECDSAVerifier(ecKey.toECPublicKey())
+                        ECDSAVerifier(ecKey.toECPublicKey(), deferredCrit)
                     }
                 }
             }

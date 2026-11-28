@@ -24,13 +24,15 @@ import org.trustweave.credential.oidc4vp.models.ClientIdScheme
  */
 object HaipProfileValidator {
     /** Credential formats permitted by HAIP. */
-    val SUPPORTED_FORMATS: Set<String> = setOf("vc+sd-jwt", "mso_mdoc")
+    val SUPPORTED_FORMATS: Set<String> = setOf("dc+sd-jwt", "vc+sd-jwt", "mso_mdoc")
 
     /** Client ID schemes permitted by HAIP. */
     val SUPPORTED_CLIENT_ID_SCHEMES: Set<ClientIdScheme> =
         setOf(
             ClientIdScheme.DID,
+            ClientIdScheme.DECENTRALIZED_IDENTIFIER,
             ClientIdScheme.X509_SAN_DNS,
+            ClientIdScheme.X509_HASH,
             ClientIdScheme.VERIFIER_ATTESTATION,
         )
 

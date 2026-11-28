@@ -112,6 +112,10 @@ class CheqdDidMethod private constructor(
 
     override suspend fun findDocumentTxHash(did: String): String? = didToTxHash[did]
 
+    override fun onEvict(id: String) {
+        didToTxHash.remove(id)
+    }
+
     override suspend fun createDid(options: DidCreationOptions): DidDocument =
         withContext(Dispatchers.IO) {
             try {
@@ -314,6 +318,8 @@ class CheqdDidMethod private constructor(
                         message = "did:cheqd deactivation of $didString was anchored but not recorded as deactivated",
                     )
                 }
+
+                didToTxHash.remove(didString)
 
                 true
             } catch (e: TrustWeaveException.NotFound) {

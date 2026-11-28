@@ -109,6 +109,12 @@ abstract class AbstractWebDidMethod(
     ): Boolean
 
     /**
+     * Whether HTTPS is required for fetching and publishing DID documents. Defaults to `true`
+     * per W3C did:web specification; subclasses may override to `false` for local/test setups.
+     */
+    protected open val requireHttps: Boolean = true
+
+    /**
      * Validates that a URL uses HTTPS (required for did:web).
      *
      * @param url The URL to validate
@@ -121,6 +127,14 @@ abstract class AbstractWebDidMethod(
         val parsedUrl = url.toHttpUrlOrNull() ?: throw IllegalArgumentException("Invalid URL: $url")
         if (!parsedUrl.isHttps) {
             throw IllegalArgumentException("did:web requires HTTPS: $url")
+        }
+    }
+
+    private fun validateTransportScheme(url: String) {
+        if (requireHttps) {
+            validateHttps(url)
+        } else {
+            url.toHttpUrlOrNull() ?: throw IllegalArgumentException("Invalid URL: $url")
         }
     }
 
@@ -212,7 +226,7 @@ abstract class AbstractWebDidMethod(
         var url = initialUrl
         var redirects = 0
         while (true) {
-            validateHttps(url)
+            validateTransportScheme(url)
             assertHostAllowed(url)
 
             val request =
@@ -442,7 +456,7 @@ abstract class AbstractWebDidMethod(
 
             try {
                 val url = getDocumentUrl(didString)
-                validateHttps(url)
+                validateTransportScheme(url)
 
                 // Publish updated document
                 val success = publishDocument(url, document)
@@ -457,6 +471,7 @@ abstract class AbstractWebDidMethod(
                     // holding it there would also serialise every resolve behind a remote call.
                     updateMutex.withLock {
                         val now = Clock.System.now()
+                        documents[didString] = document
                         documentMetadata[didString] =
                             (documentMetadata[didString] ?: DidDocumentMetadata(created = now))
                                 .copy(updated = now)
@@ -495,7 +510,7 @@ abstract class AbstractWebDidMethod(
 
             try {
                 val url = getDocumentUrl(didString)
-                validateHttps(url)
+                validateTransportScheme(url)
 
                 // Publish deactivated document
                 val success = publishDocument(url, deactivatedDocument)
@@ -573,7 +588,7 @@ abstract class AbstractWebDidMethod(
     protected suspend fun executeRequest(request: Request): Response =
         withContext(Dispatchers.IO) {
             val target = request.url.toString()
-            validateHttps(target)
+            validateTransportScheme(target)
             assertHostAllowed(target)
             publishClient.newCall(request).execute()
         }

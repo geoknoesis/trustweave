@@ -24,6 +24,8 @@ import org.web3j.protocol.http.HttpService
 import java.math.BigInteger
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeSource
 
 /**
  * Static, per-instance configuration of an EVM chain, resolved by the concrete
@@ -139,14 +141,10 @@ abstract class AbstractEvmAnchorClient(
                 ),
         )
 
-    /** The web3j client for [rpcUrl]. Shut down via [close]. */
-    protected val web3j: Web3j = Web3j.build(HttpService(rpcUrl))
-
     /**
      * Signing credentials parsed from the `privateKey` option, or null when the
-     * client is read-only. A present-but-invalid private key is a configuration
-     * error and fails closed instead of silently degrading to the in-memory
-     * test fallback.
+     * client is read-only. Validated BEFORE [web3j] is constructed so an invalid
+     * configuration never leaks an unclosed Web3j / OkHttp client.
      */
     protected val credentials: org.web3j.crypto.Credentials? =
         run {
@@ -172,6 +170,15 @@ abstract class AbstractEvmAnchorClient(
                 else -> null
             }
         }
+
+    /** The validated `maxGasPrice` option in wei, or null when unset. Validated before [web3j] is built. */
+    private val maxGasPrice: BigInteger? = parseMaxGasPrice(chainId, options[OPTION_MAX_GAS_PRICE])
+
+    /** Blocks required on top of an anchor's block before it is read. Validated before [web3j] is built. */
+    private val minConfirmations: Long = parseMinConfirmations(chainId, options[OPTION_MIN_CONFIRMATIONS], chain.defaultMinConfirmations)
+
+    /** The web3j client for [rpcUrl]. Built only after all options validate cleanly; shut down via [close]. */
+    protected val web3j: Web3j = Web3j.build(HttpService(rpcUrl))
 
     /**
      * The numeric chain id every transaction from this client is signed with
@@ -415,15 +422,71 @@ abstract class AbstractEvmAnchorClient(
 
     private val chainIdVerified = AtomicBoolean(false)
 
-    /** The `maxGasPrice` option in wei, or null when unset. */
-    private val maxGasPrice: BigInteger?
-        get() =
-            when (val v = options[OPTION_MAX_GAS_PRICE]) {
-                is BigInteger -> v
-                is Number -> BigInteger.valueOf(v.toLong())
-                is String -> v.trim().toBigIntegerOrNull()
-                else -> null
-            }?.also { require(it.signum() >= 0) { "$OPTION_MAX_GAS_PRICE must not be negative" } }
+    private fun parseMaxGasPrice(
+        chainId: String,
+        raw: Any?,
+    ): BigInteger? {
+        if (raw == null) return null
+        val parsed =
+            when (raw) {
+                is BigInteger -> raw
+                is Byte, is Short, is Int, is Long -> BigInteger.valueOf((raw as Number).toLong())
+                is String ->
+                    raw.trim().toBigIntegerOrNull()
+                        ?: throw BlockchainException.ConfigurationFailed(
+                            chainId = chainId,
+                            configKey = OPTION_MAX_GAS_PRICE,
+                            reason = "Invalid '$OPTION_MAX_GAS_PRICE' value '$raw': expected a non-negative integer in wei",
+                        )
+                else ->
+                    throw BlockchainException.ConfigurationFailed(
+                        chainId = chainId,
+                        configKey = OPTION_MAX_GAS_PRICE,
+                        reason = "Invalid '$OPTION_MAX_GAS_PRICE' type ${raw::class.java.simpleName}: expected an integer or numeric string in wei",
+                    )
+            }
+        if (parsed.signum() < 0) {
+            throw BlockchainException.ConfigurationFailed(
+                chainId = chainId,
+                configKey = OPTION_MAX_GAS_PRICE,
+                reason = "'$OPTION_MAX_GAS_PRICE' must not be negative (got $parsed)",
+            )
+        }
+        return parsed
+    }
+
+    private fun parseMinConfirmations(
+        chainId: String,
+        raw: Any?,
+        defaultValue: Long,
+    ): Long {
+        if (raw == null) return defaultValue
+        val parsed =
+            when (raw) {
+                is Byte, is Short, is Int, is Long -> (raw as Number).toLong()
+                is String ->
+                    raw.trim().toLongOrNull()
+                        ?: throw BlockchainException.ConfigurationFailed(
+                            chainId = chainId,
+                            configKey = OPTION_MIN_CONFIRMATIONS,
+                            reason = "Invalid '$OPTION_MIN_CONFIRMATIONS' value '$raw': expected a non-negative integer",
+                        )
+                else ->
+                    throw BlockchainException.ConfigurationFailed(
+                        chainId = chainId,
+                        configKey = OPTION_MIN_CONFIRMATIONS,
+                        reason = "Invalid '$OPTION_MIN_CONFIRMATIONS' type ${raw::class.java.simpleName}: expected an integer or numeric string",
+                    )
+            }
+        if (parsed < 0L) {
+            throw BlockchainException.ConfigurationFailed(
+                chainId = chainId,
+                configKey = OPTION_MIN_CONFIRMATIONS,
+                reason = "'$OPTION_MIN_CONFIRMATIONS' must not be negative (got $parsed)",
+            )
+        }
+        return parsed
+    }
 
     /**
      * Asks the node how much gas the anchor transaction (a data-carrying self-send
@@ -490,6 +553,109 @@ abstract class AbstractEvmAnchorClient(
     /** Held from the nonce read to the end of `eth_sendRawTransaction`; see [submitTransaction]. */
     private val nonceMutex = Mutex()
 
+    private sealed interface EvmFeeParams {
+        val effectiveMaxGasPrice: BigInteger
+
+        data class Eip1559(
+            val maxFeePerGas: BigInteger,
+            val maxPriorityFeePerGas: BigInteger,
+        ) : EvmFeeParams {
+            override val effectiveMaxGasPrice: BigInteger get() = maxFeePerGas
+        }
+
+        data class Legacy(
+            val gasPrice: BigInteger,
+        ) : EvmFeeParams {
+            override val effectiveMaxGasPrice: BigInteger get() = gasPrice
+        }
+    }
+
+    /**
+     * Resolves EIP-1559 Type-2 fee parameters (`maxFeePerGas` = `2 * baseFee + tip`,
+     * `maxPriorityFeePerGas` from `eth_maxPriorityFeePerGas` with a 1.5 gwei fallback) when the
+     * `latest` block exposes `baseFeePerGas`, falling back cleanly to Type-0 `eth_gasPrice` on
+     * legacy chains that lack `baseFeePerGas`. Respects [maxGasPrice] on both paths.
+     */
+    private fun resolveFeeParams(payloadSize: Long): EvmFeeParams {
+        val latestBaseFee: BigInteger? =
+            try {
+                val blockResponse =
+                    web3j
+                        .ethGetBlockByNumber(DefaultBlockParameterName.LATEST, false)
+                        .send()
+                if (!blockResponse.hasError()) {
+                    val block = blockResponse.block
+                    if (block != null && !block.baseFeePerGasRaw.isNullOrBlank()) {
+                        runCatching { block.baseFeePerGas }.getOrNull()
+                    } else {
+                        null
+                    }
+                } else {
+                    null
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+
+        if (latestBaseFee != null) {
+            val priorityFee =
+                try {
+                    val tipResponse = web3j.ethMaxPriorityFeePerGas().send()
+                    if (!tipResponse.hasError() && tipResponse.result != null) {
+                        tipResponse.maxPriorityFeePerGas
+                    } else {
+                        DEFAULT_EIP1559_PRIORITY_FEE_WEI
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    DEFAULT_EIP1559_PRIORITY_FEE_WEI
+                }
+            val maxFeePerGas = latestBaseFee.multiply(BigInteger.TWO).add(priorityFee)
+            maxGasPrice?.let { cap ->
+                if (maxFeePerGas > cap) {
+                    throw BlockchainException.TransactionFailed(
+                        chainId = chainId,
+                        txHash = null,
+                        operation = "submitTransaction",
+                        payloadSize = payloadSize,
+                        reason = "EIP-1559 maxFeePerGas $maxFeePerGas wei exceeds the configured '$OPTION_MAX_GAS_PRICE' of $cap wei",
+                    )
+                }
+            }
+            return EvmFeeParams.Eip1559(
+                maxFeePerGas = maxFeePerGas,
+                maxPriorityFeePerGas = priorityFee,
+            )
+        }
+
+        val gasPriceResponse = web3j.ethGasPrice().send()
+        if (gasPriceResponse.hasError() || gasPriceResponse.result == null) {
+            throw BlockchainException.TransactionFailed(
+                chainId = chainId,
+                txHash = null,
+                operation = "submitTransaction",
+                payloadSize = payloadSize,
+                reason = "eth_gasPrice RPC error: ${gasPriceResponse.error?.message ?: "null result"}",
+            )
+        }
+        val gasPrice = gasPriceResponse.gasPrice
+        maxGasPrice?.let { cap ->
+            if (gasPrice > cap) {
+                throw BlockchainException.TransactionFailed(
+                    chainId = chainId,
+                    txHash = null,
+                    operation = "submitTransaction",
+                    payloadSize = payloadSize,
+                    reason = "Node gas price $gasPrice wei exceeds the configured '$OPTION_MAX_GAS_PRICE' of $cap wei",
+                )
+            }
+        }
+        return EvmFeeParams.Legacy(gasPrice = gasPrice)
+    }
+
     /**
      * Reads the PENDING nonce, signs and sends; on "nonce too low" (another sender, or a node that
      * lagged, used the nonce) re-reads once and tries again. Any other error, or a second "too low", fails.
@@ -502,37 +668,51 @@ abstract class AbstractEvmAnchorClient(
         verifyChainIdOnce()
         var attempt = 0
         while (true) {
-            val gasPrice = web3j.ethGasPrice().send().gasPrice
-            maxGasPrice?.let { cap ->
-                if (gasPrice > cap) {
-                    throw BlockchainException.TransactionFailed(
-                        chainId = chainId,
-                        txHash = null,
-                        operation = "submitTransaction",
-                        payloadSize = data.size.toLong(),
-                        reason = "Node gas price $gasPrice wei exceeds the configured '$OPTION_MAX_GAS_PRICE' of $cap wei",
-                    )
-                }
-            }
+            val feeParams = resolveFeeParams(data.size.toLong())
             // PENDING (not LATEST) so rapid successive anchors don't reuse a nonce.
-            val nonce =
+            val nonceResponse =
                 web3j
                     .ethGetTransactionCount(creds.address, DefaultBlockParameterName.PENDING)
                     .send()
-                    .transactionCount
+            if (nonceResponse.hasError() || nonceResponse.result == null) {
+                throw BlockchainException.TransactionFailed(
+                    chainId = chainId,
+                    txHash = null,
+                    operation = "submitTransaction",
+                    payloadSize = data.size.toLong(),
+                    reason = "eth_getTransactionCount RPC error: ${nonceResponse.error?.message ?: "null result"}",
+                )
+            }
+            val nonce = nonceResponse.transactionCount
 
             val gasLimit = deriveGasLimit(data, creds.address)
-            requireWithinMaxFee(paymentContext, gasLimit.multiply(gasPrice))
+            requireWithinMaxFee(paymentContext, gasLimit.multiply(feeParams.effectiveMaxGasPrice))
+            val hexData =
+                org.web3j.utils.Numeric
+                    .toHexString(data)
             val rawTransaction =
-                org.web3j.crypto.RawTransaction.createTransaction(
-                    nonce,
-                    gasPrice,
-                    gasLimit,
-                    creds.address, // Send to self
-                    BigInteger.ZERO,
-                    org.web3j.utils.Numeric
-                        .toHexString(data),
-                )
+                when (feeParams) {
+                    is EvmFeeParams.Eip1559 ->
+                        org.web3j.crypto.RawTransaction.createTransaction(
+                            chain.numericChainId,
+                            nonce,
+                            gasLimit,
+                            creds.address, // Send to self
+                            BigInteger.ZERO,
+                            hexData,
+                            feeParams.maxPriorityFeePerGas,
+                            feeParams.maxFeePerGas,
+                        )
+                    is EvmFeeParams.Legacy ->
+                        org.web3j.crypto.RawTransaction.createTransaction(
+                            nonce,
+                            feeParams.gasPrice,
+                            gasLimit,
+                            creds.address, // Send to self
+                            BigInteger.ZERO,
+                            hexData,
+                        )
+                }
 
             val signedTransaction = signWithChainId(rawTransaction, creds)
             val hexValue =
@@ -607,7 +787,7 @@ abstract class AbstractEvmAnchorClient(
         payloadSize: Long,
     ): TransactionReceipt =
         withContext(Dispatchers.IO) {
-            val deadline = System.currentTimeMillis() + confirmationTimeoutMs
+            val deadline = TimeSource.Monotonic.markNow() + confirmationTimeoutMs.milliseconds
             while (true) {
                 val receipt =
                     web3j
@@ -635,7 +815,7 @@ abstract class AbstractEvmAnchorClient(
                     }
                     return@withContext receipt
                 }
-                if (System.currentTimeMillis() >= deadline) {
+                if (deadline.hasPassedNow()) {
                     throw BlockchainException.TransactionFailed(
                         chainId = chainId,
                         txHash = txHash,
@@ -828,17 +1008,9 @@ abstract class AbstractEvmAnchorClient(
         }
     }
 
-    /** Blocks required on top of an anchor's block before it is read (see [OPTION_MIN_CONFIRMATIONS]). */
-    private val minConfirmations: Long
-        get() =
-            when (val value = options[OPTION_MIN_CONFIRMATIONS]) {
-                is Number -> value.toLong()
-                is String -> value.toLongOrNull() ?: chain.defaultMinConfirmations
-                else -> chain.defaultMinConfirmations
-            }
-
     public companion object {
         private val NONCE_TOO_LOW = Regex("nonce.{0,16}too low", RegexOption.IGNORE_CASE)
+        private val DEFAULT_EIP1559_PRIORITY_FEE_WEI: BigInteger = BigInteger.valueOf(1_500_000_000L)
 
         /**
          * Blocks that must sit on top of an anchor's block before [readTransactionFromBlockchain]

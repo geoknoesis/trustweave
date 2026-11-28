@@ -5,16 +5,31 @@ import org.trustweave.core.util.decodeBase58
 import org.trustweave.core.util.encodeBase58
 import org.trustweave.credential.oidc4vci.Oidc4VciService
 import org.trustweave.credential.oidc4vci.models.*
+import java.math.BigInteger
 import java.net.URLEncoder
+import java.security.AlgorithmParameters
 import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.PublicKey
 import java.security.Signature
+import java.security.spec.ECFieldFp
+import java.security.spec.ECGenParameterSpec
+import java.security.spec.ECParameterSpec
+import java.security.spec.ECPoint
+import java.security.spec.ECPublicKeySpec
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
 import java.util.Optional
 import java.util.UUID
 import kotlin.time.Clock
+
+private val txCodeJson =
+    Json {
+        encodeDefaults = true
+        explicitNulls = false
+    }
+
+private val proofLenientJson = Json { ignoreUnknownKeys = true }
 
 data class OfferState(
     val credentialTypes: List<String>,
@@ -177,6 +192,18 @@ private const val ED25519_SIGNATURE_LENGTH_BYTES = 64
 /** Multicodec prefix for `ed25519-pub` (0xED 0x01) used by did:key. */
 private val ED25519_MULTICODEC_PREFIX = byteArrayOf(0xED.toByte(), 0x01)
 
+/** Multicodec prefix for `p256-pub` (0x1200 -> varint 0x80 0x24) used by did:key. */
+private val P256_MULTICODEC_PREFIX = byteArrayOf(0x80.toByte(), 0x24)
+
+/** Multicodec prefix for `p384-pub` (0x1201 -> varint 0x81 0x24) used by did:key. */
+private val P384_MULTICODEC_PREFIX = byteArrayOf(0x81.toByte(), 0x24)
+
+/** Private JWK parameters that MUST never appear in a holder's proof-of-possession `jwk` header. */
+private val PRIVATE_JWK_PARAMS = setOf("d", "p", "q", "dp", "dq", "qi", "oth", "k")
+
+/** Supported OID4VCI proof-of-possession JWS algorithms. */
+private val SUPPORTED_PROOF_ALGS = setOf("EdDSA", "ES256", "ES384")
+
 /**
  * Fixed DER prefix of an Ed25519 SubjectPublicKeyInfo (RFC 8410):
  * `SEQUENCE(SEQUENCE(OID 1.3.101.112), BIT STRING(0x00 || raw 32-byte key))`.
@@ -299,12 +326,7 @@ class Oidc4VciIssuerService
                     if (txCode != null) {
                         // encodeDefaults so the defaulted input_mode ("numeric") is still emitted
                         // in the offer; explicitNulls=false drops absent length/description.
-                        val json =
-                            Json {
-                                encodeDefaults = true
-                                explicitNulls = false
-                            }
-                        put("tx_code", json.encodeToJsonElement(TxCode.serializer(), txCode))
+                        put("tx_code", txCodeJson.encodeToJsonElement(TxCode.serializer(), txCode))
                     }
                 }
             val offerJson =
@@ -653,14 +675,13 @@ class Oidc4VciIssuerService
             }
 
             val decoder = Base64.getUrlDecoder()
-            val lenientJson = Json { ignoreUnknownKeys = true }
             val header =
                 runCatching {
-                    lenientJson.parseToJsonElement(String(decoder.decode(parts[0]), Charsets.UTF_8)).jsonObject
+                    proofLenientJson.parseToJsonElement(String(decoder.decode(parts[0]), Charsets.UTF_8)).jsonObject
                 }.getOrNull() ?: reject("proof.jwt header is not valid base64url JSON")
             val payload =
                 runCatching {
-                    lenientJson.parseToJsonElement(String(decoder.decode(parts[1]), Charsets.UTF_8)).jsonObject
+                    proofLenientJson.parseToJsonElement(String(decoder.decode(parts[1]), Charsets.UTF_8)).jsonObject
                 }.getOrNull() ?: reject("proof.jwt payload is not valid base64url JSON")
 
             // A member of the wrong JSON type (object/array/number where a string is required) is a
@@ -680,7 +701,9 @@ class Oidc4VciIssuerService
             if (alg == null || alg.equals("none", ignoreCase = true)) {
                 reject("Unsigned proof (alg=none) is not accepted")
             }
-            if (alg != "EdDSA") reject("Unsupported proof alg '$alg' — only EdDSA (Ed25519) is supported")
+            if (alg !in SUPPORTED_PROOF_ALGS) {
+                reject("Unsupported proof alg '$alg' — supported algorithms are ${SUPPORTED_PROOF_ALGS.joinToString(", ")}")
+            }
             // OID4VCI v1.0 Appendix F.1: the typ header is REQUIRED, which is what stops a JWT minted
             // for another purpose from being replayed as a proof of possession.
             val typ = header.text("typ", "header")
@@ -688,31 +711,64 @@ class Oidc4VciIssuerService
                 reject("proof.jwt typ must be 'openid4vci-proof+jwt', got '${typ ?: "<absent>"}'")
             }
 
-            if ((header["jwk"] as? JsonObject)?.containsKey("d") == true) {
-                reject("proof.jwt jwk header must not contain private key parameter 'd'")
+            (header["jwk"] as? JsonObject)?.let { jwk ->
+                val privateParams = jwk.keys.filter { it in PRIVATE_JWK_PARAMS }
+                if (privateParams.isNotEmpty()) {
+                    reject("proof.jwt jwk header must not contain private key parameter(s): ${privateParams.sorted().joinToString(", ")}")
+                }
             }
 
             val proofKey =
                 try {
-                    extractProofKey(header)
+                    extractProofKey(header, alg)
                 } catch (_: RuntimeException) {
                     null
-                } ?: reject("proof.jwt carries no usable key (jwk header with OKP/Ed25519, or did:key kid, required)")
+                } ?: reject("proof.jwt carries no usable key for alg '$alg' (matching jwk header or did:key kid required)")
 
             val signature =
                 runCatching { decoder.decode(parts[2]) }.getOrNull()
                     ?: reject("proof.jwt signature is not valid base64url")
-            if (signature.size != ED25519_SIGNATURE_LENGTH_BYTES) {
-                reject("proof.jwt signature has invalid length for Ed25519")
-            }
+            val signingInput = "${parts[0]}.${parts[1]}".toByteArray(Charsets.UTF_8)
             val verified =
-                runCatching {
-                    Signature.getInstance("Ed25519").run {
-                        initVerify(proofKey.publicKey)
-                        update("${parts[0]}.${parts[1]}".toByteArray(Charsets.UTF_8))
-                        verify(signature)
+                when (alg) {
+                    "EdDSA" -> {
+                        if (signature.size != ED25519_SIGNATURE_LENGTH_BYTES) {
+                            reject("proof.jwt signature has invalid length for Ed25519")
+                        }
+                        runCatching {
+                            Signature.getInstance("Ed25519").run {
+                                initVerify(proofKey.publicKey)
+                                update(signingInput)
+                                verify(signature)
+                            }
+                        }.getOrDefault(false)
                     }
-                }.getOrDefault(false)
+                    "ES256" -> {
+                        val derSig =
+                            p1363ToDer(signature, 32)
+                                ?: reject("proof.jwt signature has invalid P1363 encoding/length for ES256")
+                        runCatching {
+                            Signature.getInstance("SHA256withECDSA").run {
+                                initVerify(proofKey.publicKey)
+                                update(signingInput)
+                                verify(derSig)
+                            }
+                        }.getOrDefault(false)
+                    }
+                    "ES384" -> {
+                        val derSig =
+                            p1363ToDer(signature, 48)
+                                ?: reject("proof.jwt signature has invalid P1363 encoding/length for ES384")
+                        runCatching {
+                            Signature.getInstance("SHA384withECDSA").run {
+                                initVerify(proofKey.publicKey)
+                                update(signingInput)
+                                verify(derSig)
+                            }
+                        }.getOrDefault(false)
+                    }
+                    else -> false
+                }
             if (!verified) reject("proof.jwt signature verification failed against the key in its header")
 
             val aud = payload.text("aud", "payload")
@@ -796,20 +852,30 @@ class Oidc4VciIssuerService
         )
 
         /**
-         * Extracts the holder's Ed25519 key from the proof JWT's JOSE header — either the
-         * embedded `jwk` (OKP/Ed25519) or a `did:key` `kid`. Returns `null` when no usable
-         * key is present (fail-closed).
+         * Extracts the holder's public key from the proof JWT's JOSE header — either the embedded
+         * `jwk` or a `did:key` `kid` — strictly matched to [alg] (`EdDSA` -> Ed25519, `ES256` -> P-256,
+         * `ES384` -> P-384). Returns `null` when no matching usable key is present (fail-closed).
          */
-        private fun extractProofKey(header: JsonObject): ProofKey? {
+        private fun extractProofKey(
+            header: JsonObject,
+            alg: String,
+        ): ProofKey? {
             (header["jwk"] as? JsonObject)?.let { jwk ->
-                if (jwk.containsKey("d")) return null
-                if ((jwk["kty"] as? JsonPrimitive)?.contentOrNull != "OKP") return null
-                if ((jwk["crv"] as? JsonPrimitive)?.contentOrNull != "Ed25519") return null
-                val x = (jwk["x"] as? JsonPrimitive)?.contentOrNull ?: return null
-                val raw = runCatching { Base64.getUrlDecoder().decode(x) }.getOrNull() ?: return null
-                val publicKey = createEd25519PublicKey(raw) ?: return null
-                val didKey = "did:key:z" + (ED25519_MULTICODEC_PREFIX + raw).encodeBase58()
-                return ProofKey(publicKey, didKey)
+                if (jwk.keys.any { it in PRIVATE_JWK_PARAMS }) return null
+                return when (alg) {
+                    "EdDSA" -> {
+                        if ((jwk["kty"] as? JsonPrimitive)?.contentOrNull != "OKP") return null
+                        if ((jwk["crv"] as? JsonPrimitive)?.contentOrNull != "Ed25519") return null
+                        val x = (jwk["x"] as? JsonPrimitive)?.contentOrNull ?: return null
+                        val raw = runCatching { Base64.getUrlDecoder().decode(x) }.getOrNull() ?: return null
+                        val publicKey = createEd25519PublicKey(raw) ?: return null
+                        val didKey = "did:key:z" + (ED25519_MULTICODEC_PREFIX + raw).encodeBase58()
+                        ProofKey(publicKey, didKey)
+                    }
+                    "ES256" -> extractEcJwkProofKey(jwk, expectedCrv = "P-256", stdName = "secp256r1", coordBytes = 32, multicodecPrefix = P256_MULTICODEC_PREFIX)
+                    "ES384" -> extractEcJwkProofKey(jwk, expectedCrv = "P-384", stdName = "secp384r1", coordBytes = 48, multicodecPrefix = P384_MULTICODEC_PREFIX)
+                    else -> null
+                }
             }
 
             ((header["kid"] as? JsonPrimitive)?.contentOrNull)?.let { kid ->
@@ -819,18 +885,145 @@ class Oidc4VciIssuerService
                 val decoded =
                     runCatching { multibase.removePrefix("z").decodeBase58() }.getOrNull()
                         ?: return null
-                if (decoded.size != ED25519_RAW_PUBLIC_KEY_LENGTH_BYTES + 2 ||
-                    decoded[0] != ED25519_MULTICODEC_PREFIX[0] ||
-                    decoded[1] != ED25519_MULTICODEC_PREFIX[1]
-                ) {
-                    return null
+                return when (alg) {
+                    "EdDSA" -> {
+                        if (decoded.size != ED25519_RAW_PUBLIC_KEY_LENGTH_BYTES + 2 ||
+                            decoded[0] != ED25519_MULTICODEC_PREFIX[0] ||
+                            decoded[1] != ED25519_MULTICODEC_PREFIX[1]
+                        ) {
+                            return null
+                        }
+                        val raw = decoded.copyOfRange(2, decoded.size)
+                        val publicKey = createEd25519PublicKey(raw) ?: return null
+                        ProofKey(publicKey, didKey)
+                    }
+                    "ES256" -> extractEcDidKeyProofKey(decoded, didKey, stdName = "secp256r1", coordBytes = 32, multicodecPrefix = P256_MULTICODEC_PREFIX)
+                    "ES384" -> extractEcDidKeyProofKey(decoded, didKey, stdName = "secp384r1", coordBytes = 48, multicodecPrefix = P384_MULTICODEC_PREFIX)
+                    else -> null
                 }
-                val raw = decoded.copyOfRange(2, decoded.size)
-                val publicKey = createEd25519PublicKey(raw) ?: return null
-                return ProofKey(publicKey, didKey)
             }
 
             return null
+        }
+
+        private fun extractEcJwkProofKey(
+            jwk: JsonObject,
+            expectedCrv: String,
+            stdName: String,
+            coordBytes: Int,
+            multicodecPrefix: ByteArray,
+        ): ProofKey? {
+            if ((jwk["kty"] as? JsonPrimitive)?.contentOrNull != "EC") return null
+            if ((jwk["crv"] as? JsonPrimitive)?.contentOrNull != expectedCrv) return null
+            val xB64 = (jwk["x"] as? JsonPrimitive)?.contentOrNull ?: return null
+            val yB64 = (jwk["y"] as? JsonPrimitive)?.contentOrNull ?: return null
+            val xBytes = runCatching { Base64.getUrlDecoder().decode(xB64) }.getOrNull() ?: return null
+            val yBytes = runCatching { Base64.getUrlDecoder().decode(yB64) }.getOrNull() ?: return null
+            if (xBytes.size != coordBytes || yBytes.size != coordBytes) return null
+            val x = BigInteger(1, xBytes)
+            val y = BigInteger(1, yBytes)
+            val publicKey = createEcPublicKey(x, y, stdName) ?: return null
+            val prefixByte: Byte = if (y.testBit(0)) 0x03 else 0x02
+            val compressed = byteArrayOf(prefixByte) + xBytes
+            val didKey = "did:key:z" + (multicodecPrefix + compressed).encodeBase58()
+            return ProofKey(publicKey, didKey)
+        }
+
+        private fun extractEcDidKeyProofKey(
+            decoded: ByteArray,
+            didKey: String,
+            stdName: String,
+            coordBytes: Int,
+            multicodecPrefix: ByteArray,
+        ): ProofKey? {
+            if (decoded.size != 2 + 1 + coordBytes ||
+                decoded[0] != multicodecPrefix[0] ||
+                decoded[1] != multicodecPrefix[1]
+            ) {
+                return null
+            }
+            val prefix = decoded[2]
+            if (prefix != 0x02.toByte() && prefix != 0x03.toByte()) return null
+            val xBytes = decoded.copyOfRange(3, decoded.size)
+            val ecSpec = ecParameterSpec(stdName) ?: return null
+            val field = ecSpec.curve.field as? ECFieldFp ?: return null
+            val p = field.p
+            val x = BigInteger(1, xBytes)
+            if (x >= p) return null
+            // Both secp256r1 and secp384r1 have p ≡ 3 (mod 4), so sqrt(rhs) = rhs^((p+1)/4) mod p.
+            val rhs = x.modPow(BigInteger.valueOf(3), p).add(ecSpec.curve.a.multiply(x)).add(ecSpec.curve.b).mod(p)
+            val yCandidate = rhs.modPow(p.add(BigInteger.ONE).shiftRight(2), p)
+            if (yCandidate.multiply(yCandidate).mod(p) != rhs) return null
+            val wantOdd = prefix == 0x03.toByte()
+            val y = if (yCandidate.testBit(0) == wantOdd) yCandidate else p.subtract(yCandidate)
+            val publicKey = createEcPublicKey(x, y, stdName) ?: return null
+            return ProofKey(publicKey, didKey)
+        }
+
+        private fun ecParameterSpec(stdName: String): ECParameterSpec? =
+            try {
+                AlgorithmParameters
+                    .getInstance("EC")
+                    .apply { init(ECGenParameterSpec(stdName)) }
+                    .getParameterSpec(ECParameterSpec::class.java)
+            } catch (_: Exception) {
+                null
+            }
+
+        private fun createEcPublicKey(
+            x: BigInteger,
+            y: BigInteger,
+            stdName: String,
+        ): PublicKey? {
+            val ecSpec = ecParameterSpec(stdName) ?: return null
+            val field = ecSpec.curve.field as? ECFieldFp ?: return null
+            val p = field.p
+            if (x.signum() < 0 || x >= p || y.signum() < 0 || y >= p) return null
+            val lhs = y.multiply(y).mod(p)
+            val rhs = x.modPow(BigInteger.valueOf(3), p).add(ecSpec.curve.a.multiply(x)).add(ecSpec.curve.b).mod(p)
+            if (lhs != rhs) return null
+            return try {
+                KeyFactory.getInstance("EC").generatePublic(ECPublicKeySpec(ECPoint(x, y), ecSpec))
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        /**
+         * Transcodes an IEEE P1363 ECDSA JWS signature (`r || s`, exact length `2 * coordBytes`)
+         * into ASN.1 DER (`SEQUENCE { INTEGER r, INTEGER s }`) for JCA `SHA*withECDSA` verification.
+         * Returns `null` if the signature length is wrong or either component is non-positive.
+         */
+        private fun p1363ToDer(
+            p1363: ByteArray,
+            coordBytes: Int,
+        ): ByteArray? {
+            if (p1363.size != coordBytes * 2) return null
+            val r = BigInteger(1, p1363.copyOfRange(0, coordBytes))
+            val s = BigInteger(1, p1363.copyOfRange(coordBytes, p1363.size))
+            if (r.signum() <= 0 || s.signum() <= 0) return null
+            val rBytes = r.toByteArray()
+            val sBytes = s.toByteArray()
+            val seqContentLen = 2 + rBytes.size + 2 + sBytes.size
+            val lenBytes =
+                if (seqContentLen < 0x80) {
+                    byteArrayOf(seqContentLen.toByte())
+                } else {
+                    byteArrayOf(0x81.toByte(), seqContentLen.toByte())
+                }
+            val out = ByteArray(1 + lenBytes.size + seqContentLen)
+            var offset = 0
+            out[offset++] = 0x30
+            System.arraycopy(lenBytes, 0, out, offset, lenBytes.size)
+            offset += lenBytes.size
+            out[offset++] = 0x02
+            out[offset++] = rBytes.size.toByte()
+            System.arraycopy(rBytes, 0, out, offset, rBytes.size)
+            offset += rBytes.size
+            out[offset++] = 0x02
+            out[offset++] = sBytes.size.toByte()
+            System.arraycopy(sBytes, 0, out, offset, sBytes.size)
+            return out
         }
 
         /**

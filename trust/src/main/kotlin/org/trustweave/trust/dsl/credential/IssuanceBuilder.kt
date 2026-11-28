@@ -10,6 +10,7 @@ import org.trustweave.credential.identifiers.StatusListId
 import org.trustweave.credential.model.StatusPurpose
 import org.trustweave.credential.model.vc.CredentialStatus
 import org.trustweave.credential.model.vc.VerifiableCredential
+import org.trustweave.credential.proof.KMS_KEY_ID_OPTION
 import org.trustweave.credential.proof.ProofOptions
 import org.trustweave.credential.proof.ProofPurpose
 import org.trustweave.credential.proof.proofOptionsForIssuance
@@ -80,6 +81,11 @@ class IssuanceBuilder(
     private val defaultChain: String? = null,
     /** Anchor service used by [autoAnchor]; null when no anchor layer is configured. */
     private val blockchainService: org.trustweave.anchor.services.BlockchainService? = null,
+    /**
+     * Optional DID method registry used to resolve underlying KMS key IDs for DID methods
+     * (such as `did:key`) whose verification method fragment differs from the KMS key handle.
+     */
+    private val didRegistry: org.trustweave.did.registry.DidMethodRegistry? = null,
 ) {
     private var credential: VerifiableCredential? = null
     private var issuerDid: Did? = null
@@ -468,10 +474,23 @@ class IssuanceBuilder(
                                             verificationMethod = verificationMethodId,
                                         )
                                     }
-                                if (additionalProofOptions.isEmpty()) {
+                                val effectiveAdditionalOptions =
+                                    buildMap<String, Any?> {
+                                        putAll(additionalProofOptions)
+                                        val existingKmsKeyId = (get(KMS_KEY_ID_OPTION) as? String)?.takeIf { it.isNotBlank() }
+                                        if (existingKmsKeyId == null) {
+                                            didRegistry
+                                                ?.get(resolvedIssuerDid.method)
+                                                ?.kmsKeyIdFor(resolvedIssuerDid)
+                                                ?.value
+                                                ?.takeIf { it.isNotBlank() }
+                                                ?.let { put(KMS_KEY_ID_OPTION, it) }
+                                        }
+                                    }
+                                if (effectiveAdditionalOptions.isEmpty()) {
                                     base
                                 } else {
-                                    base.withAdditionalOptions(additionalProofOptions.toMap())
+                                    base.withAdditionalOptions(effectiveAdditionalOptions)
                                 }
                             },
                     )

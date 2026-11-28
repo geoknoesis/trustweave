@@ -247,7 +247,11 @@ const s = StyleSheet.create({
   cameraStage: { flex: 1, justifyContent: 'space-between' },
   cameraContainer: { flex: 1, overflow: 'hidden', borderRadius: 20, marginHorizontal: 12 },
   overlay: {
-    ...StyleSheet.absoluteFillObject,
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: 'rgba(11, 17, 32, 0.25)',

@@ -166,4 +166,49 @@ class SiopV2ServiceTest {
 
         assertEquals(expectedState, response.state)
     }
+
+    @Test
+    fun `buildAuthorizationResponse derives ES256 alg header from P-256 KMS key`() = runBlocking<Unit> {
+        val p256Kms =
+            object : org.trustweave.kms.KeyManagementService by kms {
+                override suspend fun getPublicKey(keyId: org.trustweave.core.identifiers.KeyId) =
+                    org.trustweave.kms.results.GetPublicKeyResult.Success(
+                        KeyHandle(id = keyId, algorithm = "P-256"),
+                    )
+
+                override suspend fun sign(
+                    keyId: org.trustweave.core.identifiers.KeyId,
+                    data: ByteArray,
+                    algorithm: Algorithm?,
+                ) = org.trustweave.kms.results.SignResult.Success(ByteArray(64))
+            }
+        val p256Service = SiopV2Service(kms = p256Kms, httpClient = okhttp3.OkHttpClient())
+        val session = p256Service.createAuthorizationRequest(
+            clientId = verifierDid,
+            responseUri = responseUri,
+            responseType = "id_token",
+        )
+
+        val response = p256Service.buildAuthorizationResponse(
+            session = session,
+            holderDid = holderDid,
+            keyId = "p256-key-1",
+        )
+
+        val idToken = assertNotNull(response.idToken)
+        val headerJson = Json.parseToJsonElement(String(Base64.getUrlDecoder().decode(idToken.split(".")[0]))).jsonObject
+        assertEquals("ES256", headerJson["alg"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `implements AutoCloseable and leaves caller-supplied OkHttpClient open on close`() {
+        val externalClient = okhttp3.OkHttpClient()
+        val withExternal: AutoCloseable = SiopV2Service(kms = kms, httpClient = externalClient)
+        withExternal.close()
+        assertTrue(!externalClient.dispatcher.executorService.isShutdown)
+        externalClient.dispatcher.executorService.shutdown()
+
+        val withOwned = SiopV2Service(kms = kms)
+        withOwned.close()
+    }
 }

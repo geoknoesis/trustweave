@@ -6,7 +6,9 @@ import com.apicatalog.jsonld.document.Document
 import com.apicatalog.jsonld.document.JsonDocument
 import com.apicatalog.jsonld.loader.DocumentLoader
 import com.apicatalog.jsonld.loader.DocumentLoaderOptions
-import com.apicatalog.jsonld.loader.SchemeRouter
+import okhttp3.Request
+import org.trustweave.core.net.readBodyBounded
+import org.trustweave.core.net.ssrfGuardedOkHttpClient
 import java.io.StringReader
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
@@ -107,9 +109,53 @@ internal object JsonLdContextLoader {
 
     private fun isHttpAllowed(): Boolean = System.getProperty(ALLOW_HTTP_CONTEXTS_PROPERTY)?.equals("true", ignoreCase = true) == true
 
+    private const val MAX_REMOTE_CONTEXT_BYTES = 1024L * 1024L
+
+    private val ssrfHttpClient by lazy { ssrfGuardedOkHttpClient() }
+
+    private object SsrfSafeRemoteDocumentLoader : DocumentLoader {
+        override fun loadDocument(
+            url: URI,
+            options: DocumentLoaderOptions,
+        ): Document {
+            val request =
+                Request
+                    .Builder()
+                    .url(url.toString())
+                    .header("Accept", "application/ld+json, application/json;q=0.9")
+                    .get()
+                    .build()
+            try {
+                ssrfHttpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw JsonLdError(
+                            JsonLdErrorCode.LOADING_REMOTE_CONTEXT_FAILED,
+                            "Failed to fetch remote JSON-LD context '$url': HTTP ${response.code}",
+                        )
+                    }
+                    val body =
+                        response.readBodyBounded(MAX_REMOTE_CONTEXT_BYTES)
+                            ?: throw JsonLdError(
+                                JsonLdErrorCode.LOADING_REMOTE_CONTEXT_FAILED,
+                                "Empty response body for remote JSON-LD context '$url'",
+                            )
+                    return JsonDocument.of(StringReader(body)).also { it.documentUrl = url }
+                }
+            } catch (e: JsonLdError) {
+                throw e
+            } catch (e: Exception) {
+                throw JsonLdError(
+                    JsonLdErrorCode.LOADING_REMOTE_CONTEXT_FAILED,
+                    "Failed to fetch remote JSON-LD context '$url': ${e.message}",
+                    e,
+                )
+            }
+        }
+    }
+
     /** Loader used for permitted remote fetches; replaceable in tests. */
     @Volatile
-    internal var remoteLoader: DocumentLoader = SchemeRouter.defaultInstance()
+    internal var remoteLoader: DocumentLoader = SsrfSafeRemoteDocumentLoader
 
     private val remoteCache =
         object : LinkedHashMap<String, Document>(16, 0.75f, true) {

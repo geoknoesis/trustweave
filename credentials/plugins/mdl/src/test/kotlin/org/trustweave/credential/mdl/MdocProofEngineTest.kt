@@ -97,7 +97,7 @@ class MdocProofEngineTest {
                     withClue("Digest for item ${item.elementIdentifier} (id=${item.digestId}) must be present in MSO") {
                         expectedDigest shouldNotBe null
                     }
-                    val actualDigest = MdocCbor.digestItem(MdocCbor.encodeIssuerSignedItem(item))
+                    val actualDigest = MdocCbor.digestItem(MdocCbor.encodeIssuerSignedItemBytes(item))
                     withClue("Digest for item ${item.elementIdentifier} must match") {
                         expectedDigest!!.contentEquals(actualDigest).shouldBeTrue()
                     }

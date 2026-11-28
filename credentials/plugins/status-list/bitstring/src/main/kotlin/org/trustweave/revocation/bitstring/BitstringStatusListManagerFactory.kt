@@ -49,6 +49,7 @@ object BitstringStatusListManagerFactory {
         issuerKeyId: VerificationMethodId? = null,
         baseUrl: String? = null,
         remoteStatusLists: RemoteStatusListResolver? = null,
+        kmsKeyId: String? = null,
     ): BitstringStatusListManager =
         BitstringStatusListManager(
             dataSource = dataSource,
@@ -59,5 +60,6 @@ object BitstringStatusListManagerFactory {
             issuerKeyId = issuerKeyId,
             baseUrl = baseUrl,
             remoteStatusLists = remoteStatusLists,
+            kmsKeyId = kmsKeyId,
         )
 }

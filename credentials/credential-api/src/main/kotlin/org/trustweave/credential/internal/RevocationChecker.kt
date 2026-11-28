@@ -186,9 +186,22 @@ internal object RevocationChecker {
      */
     suspend fun checkWithStatusChecker(
         credential: VerifiableCredential,
-        checker: CredentialStatusChecker,
+        checker: CredentialStatusChecker?,
         policy: RevocationFailurePolicy,
     ): StatusCheckOutcome {
+        if (checker == null) {
+            if (credential.credentialStatus == null) {
+                return StatusCheckOutcome(null, null, emptyList())
+            }
+            val (failure, warnings) =
+                handleRevocationFailure(
+                    credential = credential,
+                    error = IllegalStateException("No credential status checker configured"),
+                    reason = "Credential has a credentialStatus but no statusChecker is configured",
+                    policy = policy,
+                )
+            return StatusCheckOutcome(null, failure, warnings)
+        }
         val status =
             try {
                 checker.checkStatus(credential)

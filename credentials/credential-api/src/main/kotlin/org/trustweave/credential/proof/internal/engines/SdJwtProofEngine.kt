@@ -2,6 +2,10 @@ package org.trustweave.credential.proof.internal.engines
 
 import com.nimbusds.jose.JWSAlgorithm
 import com.nimbusds.jose.JWSHeader
+import com.nimbusds.jose.crypto.ECDSAVerifier
+import com.nimbusds.jose.jwk.Curve
+import com.nimbusds.jose.jwk.ECKey
+import com.nimbusds.jose.util.Base64URL
 import com.nimbusds.jwt.JWTClaimsSet
 import com.nimbusds.jwt.SignedJWT
 import kotlinx.coroutines.CancellationException
@@ -16,6 +20,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.put
+import org.slf4j.LoggerFactory
 import org.trustweave.core.identifiers.Iri
 import org.trustweave.core.identifiers.KeyId
 import org.trustweave.credential.format.ProofSuiteId
@@ -30,6 +35,7 @@ import org.trustweave.credential.model.vc.CredentialStatus
 import org.trustweave.credential.model.vc.Issuer
 import org.trustweave.credential.model.vc.VerifiableCredential
 import org.trustweave.credential.model.vc.VerifiablePresentation
+import org.trustweave.credential.proof.KMS_KEY_ID_OPTION
 import org.trustweave.credential.requests.IssuanceRequest
 import org.trustweave.credential.requests.PresentationRequest
 import org.trustweave.credential.requests.VerificationOptions
@@ -82,6 +88,7 @@ internal class SdJwtProofEngine(
             predicates = false,
         )
 
+    private val logger = LoggerFactory.getLogger(SdJwtProofEngine::class.java)
     private val b64url = Base64.getUrlEncoder().withoutPadding()
     private val b64urlDec = Base64.getUrlDecoder()
     private val random = SecureRandom()
@@ -103,9 +110,13 @@ internal class SdJwtProofEngine(
                 }
             }
 
-        val keyId =
+        val verificationKeyId =
             ProofEngineUtils.extractKeyId(request.issuerKeyId?.value)
                 ?: throw IllegalArgumentException("issuerKeyId is required for SD-JWT-VC signing")
+        val signingKeyId =
+            (request.proofOptions?.additionalOptions?.get(KMS_KEY_ID_OPTION) as? String)
+                ?.takeIf { it.isNotBlank() }
+                ?: verificationKeyId
 
         // Build per-claim disclosures
         val disclosures = mutableListOf<String>()
@@ -138,34 +149,58 @@ internal class SdJwtProofEngine(
             claimsBuilder.expirationTime(Date.from(JavaInstant.ofEpochSecond(it.epochSeconds)))
         }
 
-        // Holder binding (RFC 7800 / SD-JWT VC): when the issuance request identifies the
-        // holder — a DID-valued credentialSubject.id — embed a `cnf` claim with kid-style
-        // binding to that DID. Presentation verification then REQUIRES the Key Binding JWT
-        // to be signed by an authentication-authorized key of this DID, regardless of what
-        // the (unsigned, attacker-rewritable) presentation envelope claims the holder is.
-        // When no holder DID is known (subject id absent or not a DID), `cnf` is omitted
-        // and presentations of the credential fall back to the weaker envelope-holder
-        // binding (see PresentationVerification.verifySdJwtKeyBinding). JWK-style `cnf`
-        // binding is not emitted: issuance requests carry no holder JWK.
-        request.credentialSubject.id?.takeIf { it.isDid }?.let { holder ->
-            claimsBuilder.claim("cnf", mapOf("kid" to holder.value))
+        // Holder binding (RFC 7800 / SD-JWT VC): emit `cnf.jwk` when the holder's public JWK
+        // is available (from proofOptions.additionalOptions["holderJwk"] or resolved from the
+        // holder DID's authentication/verification method) alongside `cnf.kid` when the holder
+        // is identified by a DID.
+        val holderDid = request.credentialSubject.id?.takeIf { it.isDid }
+        val explicitHolderJwk =
+            (request.proofOptions?.additionalOptions?.get("holderJwk") as? Map<*, *>)
+                ?.entries
+                ?.mapNotNull { (k, v) -> if (k is String && v != null) k to v else null }
+                ?.toMap()
+                ?.takeIf { it.isNotEmpty() }
+        if (explicitHolderJwk != null) {
+            val privateParams = explicitHolderJwk.keys.filter { it in PRIVATE_JWK_PARAMS }
+            require(privateParams.isEmpty()) {
+                "holderJwk must be a public JWK; private key parameter(s) are forbidden: ${privateParams.sorted()}"
+            }
         }
+        val resolvedHolderJwk =
+            explicitHolderJwk
+                ?: holderDid?.let { resolveHolderPublicJwk(it) }
+        val cnfClaim =
+            buildMap<String, Any> {
+                resolvedHolderJwk?.let { jwk ->
+                    val privateParams = jwk.keys.filter { it in PRIVATE_JWK_PARAMS }
+                    require(privateParams.isEmpty()) {
+                        "Resolved holder JWK must be a public JWK; private key parameter(s) are forbidden: ${privateParams.sorted()}"
+                    }
+                    put("jwk", jwk)
+                }
+                holderDid?.let { put("kid", it.value) }
+            }
+        if (cnfClaim.isNotEmpty()) {
+            claimsBuilder.claim("cnf", cnfClaim)
+        }
+
+        val jwsAlgorithm = resolveSigningAlgorithm(signingKeyId, request.proofOptions?.additionalOptions)
 
         // `typ` marks the token as an SD-JWT VC (draft-ietf-oauth-sd-jwt-vc); verifiers refuse
         // an issuer JWT whose typ is anything else, so a JWT minted for another purpose by the
         // same key cannot be replayed as a credential.
         val header =
             JWSHeader
-                .Builder(JWSAlgorithm.EdDSA)
+                .Builder(jwsAlgorithm)
                 .type(com.nimbusds.jose.JOSEObjectType(SD_JWT_TYP_DC))
-                .keyID(keyId)
+                .keyID(verificationKeyId)
                 .build()
         val signerFn =
             getSignerFunctionOrKms()
                 ?: throw IllegalArgumentException(
-                    "No signer available for key $keyId. Configure KMS via ProofEngineConfig.",
+                    "No signer available for key $signingKeyId. Configure KMS via ProofEngineConfig.",
                 )
-        val compactJwt = signJws(header, claimsBuilder.build(), keyId, signerFn)
+        val compactJwt = signJws(header, claimsBuilder.build(), signingKeyId, signerFn)
 
         val proof =
             CredentialProof.SdJwtVcProof(
@@ -218,7 +253,7 @@ internal class SdJwtProofEngine(
                 }
 
             val issuerVerificationMethod =
-                getIssuerVerificationMethod(issuerIri, proof.sdJwtVc)
+                getIssuerVerificationMethod(issuerIri, signedJWT.header.keyID)
                     ?: return VerificationResult.Invalid.InvalidIssuer(
                         credential = credential,
                         issuerIri = issuerIri,
@@ -227,7 +262,7 @@ internal class SdJwtProofEngine(
                         warnings = emptyList(),
                     )
 
-            if (!ProofEngineUtils.verifyEd25519Jws(signedJWT, issuerVerificationMethod)) {
+            if (!verifyIssuerJws(signedJWT, issuerVerificationMethod)) {
                 return VerificationResult.Invalid.InvalidProof(
                     credential = credential,
                     reason = "JWT signature verification failed",
@@ -333,11 +368,12 @@ internal class SdJwtProofEngine(
             }
             val verifiedCredential = if (signedStatus != null) credential.copy(credentialStatus = signedStatus) else credential
 
-            // Revocation / suspension check. An undeterminable status is routed through the
-            // configured RevocationFailurePolicy (fail closed by default).
+            // Revocation / suspension check. An undeterminable status (including a missing
+            // statusChecker) is routed through the configured RevocationFailurePolicy (fail closed
+            // by default).
             val statusWarnings = mutableListOf<String>()
             val checker = config.properties["statusChecker"] as? CredentialStatusChecker
-            if (options.checkRevocation && checker != null && verifiedCredential.credentialStatus != null) {
+            if (options.checkRevocation && verifiedCredential.credentialStatus != null) {
                 val outcome =
                     RevocationChecker.checkWithStatusChecker(verifiedCredential, checker, options.revocationFailurePolicy)
                 outcome.failure?.let { return it }
@@ -348,10 +384,11 @@ internal class SdJwtProofEngine(
                         revokedAt = null,
                         errors = listOf("Credential has been revoked: ${status.reason ?: "no reason provided"}"),
                     )
-                    is CredentialStatusCheckResult.Suspended -> return VerificationResult.Invalid.InvalidProof(
+                    is CredentialStatusCheckResult.Suspended -> return VerificationResult.Invalid.Suspended(
                         credential = verifiedCredential,
-                        reason = "Credential is suspended: ${status.reason ?: "no reason provided"}",
-                        errors = listOf("Credential suspended"),
+                        suspendedAt = null,
+                        reason = status.reason,
+                        errors = listOf("Credential is suspended: ${status.reason ?: "no reason provided"}"),
                     )
                     else -> {}
                 }
@@ -374,10 +411,11 @@ internal class SdJwtProofEngine(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: Exception) {
+            logger.error("Failed to verify SD-JWT-VC proof: credentialId={}, error={}", credential.id?.value ?: "unknown", e.message, e)
             VerificationResult.Invalid.InvalidProof(
                 credential = credential,
-                reason = "Failed to parse or verify SD-JWT-VC: ${e.message}",
-                errors = listOf("JWT error: ${e.message}"),
+                reason = "Failed to verify SD-JWT-VC proof",
+                errors = listOf("Verification error"),
                 warnings = emptyList(),
             )
         }
@@ -406,7 +444,7 @@ internal class SdJwtProofEngine(
                 val allDisclosures = proof.disclosures ?: return@map credential
 
                 val requestedClaims =
-                    request.disclosedClaims?.takeIf { it.isNotEmpty() }
+                    request.disclosedClaims
                         ?: (
                             request.proofOptions
                                 ?.additionalOptions
@@ -415,7 +453,7 @@ internal class SdJwtProofEngine(
                             ?.toSet()
 
                 val selectedDisclosures =
-                    if (requestedClaims == null || requestedClaims.isEmpty()) {
+                    if (requestedClaims == null) {
                         allDisclosures
                     } else {
                         allDisclosures.filter { discB64 ->
@@ -423,8 +461,8 @@ internal class SdJwtProofEngine(
                         }
                     }
 
-                // Optionally append KB-JWT if challenge is provided
-                val challenge = request.proofOptions?.challenge
+                // Append KB-JWT when a non-blank challenge is provided (fails closed if signer/keyId is missing)
+                val challenge = request.proofOptions?.challenge?.takeIf { it.isNotBlank() }
                 val kbJwt =
                     if (challenge != null) {
                         buildKbJwt(
@@ -433,6 +471,7 @@ internal class SdJwtProofEngine(
                             challenge = challenge,
                             audience = request.proofOptions?.domain,
                             holderVerificationMethod = request.proofOptions?.verificationMethod,
+                            additionalOptions = request.proofOptions?.additionalOptions,
                         )
                     } else {
                         null
@@ -442,7 +481,7 @@ internal class SdJwtProofEngine(
                 // the withheld claims — and verification reconciles envelope claims against the
                 // disclosures, so the envelope must only carry the selected claims.
                 val presentedSubject =
-                    if (requestedClaims.isNullOrEmpty()) {
+                    if (requestedClaims == null) {
                         credential.credentialSubject
                     } else {
                         val selectedNames = selectedDisclosures.mapNotNull { parseDisclosureClaimName(it) }.toSet()
@@ -562,17 +601,34 @@ internal class SdJwtProofEngine(
 
         val processor =
             object {
-                fun processValue(value: JsonElement): JsonElement =
-                    when (value) {
-                        is JsonObject -> processObject(value)
-                        is JsonArray -> processArray(value)
+                fun processValue(
+                    value: JsonElement,
+                    depth: Int,
+                ): JsonElement {
+                    if (depth > MAX_SD_NESTING_DEPTH) {
+                        throw SdJwtDisclosureException(
+                            "SD-JWT payload exceeds maximum nesting depth of $MAX_SD_NESTING_DEPTH",
+                        )
+                    }
+                    return when (value) {
+                        is JsonObject -> processObject(value, depth)
+                        is JsonArray -> processArray(value, depth)
                         else -> value
                     }
+                }
 
-                fun processObject(obj: JsonObject): JsonObject {
+                fun processObject(
+                    obj: JsonObject,
+                    depth: Int,
+                ): JsonObject {
+                    if (depth > MAX_SD_NESTING_DEPTH) {
+                        throw SdJwtDisclosureException(
+                            "SD-JWT payload exceeds maximum nesting depth of $MAX_SD_NESTING_DEPTH",
+                        )
+                    }
                     val result = LinkedHashMap<String, JsonElement>()
                     for ((k, v) in obj) {
-                        if (k != "_sd") result[k] = processValue(v)
+                        if (k != "_sd") result[k] = processValue(v, depth + 1)
                     }
                     val sd = obj["_sd"] ?: return JsonObject(result)
                     val digests =
@@ -592,17 +648,25 @@ internal class SdJwtProofEngine(
                             throw SdJwtDisclosureException("Disclosed claim name '$name' collides with an existing claim")
                         }
                         used += digest
-                        result[name] = processValue(disclosure.value)
+                        result[name] = processValue(disclosure.value, depth + 1)
                     }
                     return JsonObject(result)
                 }
 
-                fun processArray(arr: JsonArray): JsonArray {
+                fun processArray(
+                    arr: JsonArray,
+                    depth: Int,
+                ): JsonArray {
+                    if (depth > MAX_SD_NESTING_DEPTH) {
+                        throw SdJwtDisclosureException(
+                            "SD-JWT payload exceeds maximum nesting depth of $MAX_SD_NESTING_DEPTH",
+                        )
+                    }
                     val out = mutableListOf<JsonElement>()
                     for (element in arr) {
                         val ref = (element as? JsonObject)?.takeIf { it.size == 1 && it.containsKey("...") }
                         if (ref == null) {
-                            out += processValue(element)
+                            out += processValue(element, depth + 1)
                             continue
                         }
                         val digest =
@@ -614,16 +678,16 @@ internal class SdJwtProofEngine(
                             throw SdJwtDisclosureException("Object-property disclosure referenced from an array element")
                         }
                         used += digest
-                        out += processValue(disclosure.value)
+                        out += processValue(disclosure.value, depth + 1)
                     }
                     return JsonArray(out)
                 }
             }
 
         val payload =
-            anyToJsonElement(claimsSet.toJSONObject()) as? JsonObject
+            anyToJsonElement(claimsSet.toJSONObject(), depth = 0) as? JsonObject
                 ?: throw SdJwtDisclosureException("JWT payload is not a JSON object")
-        val processed = processor.processObject(JsonObject(payload.filterKeys { it != "_sd_alg" }))
+        val processed = processor.processObject(JsonObject(payload.filterKeys { it != "_sd_alg" }), depth = 0)
 
         val unreferenced = byDigest.keys - used
         if (unreferenced.isNotEmpty()) {
@@ -632,8 +696,15 @@ internal class SdJwtProofEngine(
             )
         }
 
-        val subject = (processed["vc"] as? JsonObject)?.get("credentialSubject") as? JsonObject
-        return subject?.filterKeys { it != "id" } ?: emptyMap()
+        // Merge top-level claims (conformant dc+sd-jwt tokens place disclosed and non-disclosed
+        // claims at the top level) alongside vc.credentialSubject claims (W3C VC envelope shape)
+        // so external dc+sd-jwt tokens do not drop claims on verification.
+        val topLevelClaims = processed.filterKeys { it !in SD_JWT_RESERVED_TOP_LEVEL_CLAIMS }
+        val subjectClaims =
+            ((processed["vc"] as? JsonObject)?.get("credentialSubject") as? JsonObject)
+                ?.filterKeys { it != "id" }
+                .orEmpty()
+        return topLevelClaims + subjectClaims
     }
 
     /** Reads the issuer-signed `vc.credentialStatus` entry; null when the signed payload has none. */
@@ -724,7 +795,7 @@ internal class SdJwtProofEngine(
                 ?.toInstant()
                 ?.let { Instant.fromEpochSeconds(it.epochSecond, it.nano) }
 
-        if (options.checkExpiration && signedExp != null && now > signedExp.plus(skew)) {
+        if (options.checkExpiration && signedExp != null && now >= signedExp.plus(skew)) {
             return VerificationResult.Invalid.Expired(
                 credential = credential,
                 expiredAt = signedExp,
@@ -836,8 +907,16 @@ internal class SdJwtProofEngine(
     }
 
     /** Converts Nimbus' untyped JSON values to kotlinx [JsonElement] for comparison. */
-    private fun anyToJsonElement(value: Any?): JsonElement =
-        when (value) {
+    private fun anyToJsonElement(
+        value: Any?,
+        depth: Int = 0,
+    ): JsonElement {
+        if (depth > MAX_SD_NESTING_DEPTH) {
+            throw SdJwtDisclosureException(
+                "SD-JWT payload exceeds maximum nesting depth of $MAX_SD_NESTING_DEPTH",
+            )
+        }
+        return when (value) {
             null -> JsonNull
             is JsonElement -> value
             is Boolean -> JsonPrimitive(value)
@@ -845,11 +924,12 @@ internal class SdJwtProofEngine(
             is String -> JsonPrimitive(value)
             is Map<*, *> ->
                 buildJsonObject {
-                    value.forEach { (k, v) -> if (k is String) put(k, anyToJsonElement(v)) }
+                    value.forEach { (k, v) -> if (k is String) put(k, anyToJsonElement(v, depth + 1)) }
                 }
-            is Collection<*> -> buildJsonArray { value.forEach { add(anyToJsonElement(it)) } }
+            is Collection<*> -> buildJsonArray { value.forEach { add(anyToJsonElement(it, depth + 1)) } }
             else -> JsonPrimitive(value.toString())
         }
+    }
 
     private fun buildCompactSdJwt(
         jwt: String,
@@ -873,12 +953,18 @@ internal class SdJwtProofEngine(
         challenge: String,
         audience: String?,
         holderVerificationMethod: String?,
-    ): String? {
-        val kms = getKms() ?: return null
+        additionalOptions: Map<String, Any?>? = null,
+    ): String {
+        val signer =
+            getSignerFunctionOrKms()
+                ?: throw IllegalStateException(
+                    "KMS or signer function is required to construct a Key Binding JWT (KB-JWT) " +
+                        "when a presentation challenge is requested",
+                )
         // Prefer the holder's verification method (proofOptions.verificationMethod); the
         // KB-JWT proves possession of the HOLDER's key. Fall back to the issuer JWT's kid
         // for self-issued credentials where holder and issuer keys coincide.
-        val keyId =
+        val verificationKeyId =
             ProofEngineUtils.extractKeyId(holderVerificationMethod)
                 ?: proof.sdJwtVc.let {
                     try {
@@ -888,15 +974,30 @@ internal class SdJwtProofEngine(
                     } catch (e: Exception) {
                         null
                     }
-                } ?: return null
-        val headerKeyId = holderVerificationMethod ?: keyId
+                }
+                ?: throw IllegalStateException(
+                    "Holder verification method or key ID is required to construct a Key Binding JWT (KB-JWT) " +
+                        "when a presentation challenge is requested",
+                )
+        val signingKeyId =
+            (additionalOptions?.get(KMS_KEY_ID_OPTION) as? String)
+                ?.takeIf { it.isNotBlank() }
+                ?: verificationKeyId
+        val headerKeyId = holderVerificationMethod ?: verificationKeyId
+
+        val requiredAudience =
+            audience?.takeIf { it.isNotBlank() }
+                ?: throw IllegalArgumentException(
+                    "audience (proofOptions.domain) is required when constructing a Key Binding JWT (KB-JWT)",
+                )
 
         val compactForHash = buildCompactSdJwt(proof.sdJwtVc, selectedDisclosures, null)
         val sdHash = sha256B64(compactForHash.toByteArray(Charsets.UTF_8))
+        val kbAlgorithm = resolveSigningAlgorithm(signingKeyId, additionalOptions)
 
         val header =
             JWSHeader
-                .Builder(JWSAlgorithm.EdDSA)
+                .Builder(kbAlgorithm)
                 .keyID(headerKeyId)
                 .type(
                     com.nimbusds.jose.JOSEObjectType("kb+jwt"),
@@ -906,11 +1007,11 @@ internal class SdJwtProofEngine(
             JWTClaimsSet
                 .Builder()
                 .issueTime(Date.from(JavaInstant.now()))
+                .audience(requiredAudience)
                 .claim("nonce", challenge)
                 .claim("sd_hash", sdHash)
-        audience?.let { claimsBuilder.audience(it) }
 
-        return signJws(header, claimsBuilder.build(), keyId, createKmsSigner(kms))
+        return signJws(header, claimsBuilder.build(), signingKeyId, signer)
     }
 
     // -------------------------------------------------------------------------
@@ -993,24 +1094,116 @@ internal class SdJwtProofEngine(
         signer: suspend (ByteArray, String) -> ByteArray,
     ): String {
         val signingInput = SignedJWT(header, claims).signingInput
-        val signature = signer(signingInput, keyId)
+        val rawSignature = signer(signingInput, keyId)
+        val signature =
+            if (ProofEngineUtils.isEcdsaJwsAlgorithm(header.algorithm)) {
+                ProofEngineUtils.ensureP1363EcdsaJwsSignature(rawSignature, header.algorithm)
+            } else {
+                rawSignature
+            }
         return String(signingInput, Charsets.US_ASCII) + "." + b64url.encodeToString(signature)
+    }
+
+    private suspend fun resolveSigningAlgorithm(
+        keyId: String,
+        additionalOptions: Map<String, Any?>?,
+    ): JWSAlgorithm {
+        val explicit =
+            additionalOptions
+                ?.get("jwsAlgorithm")
+                ?.toString()
+                ?.removeSurrounding("\"")
+                ?.takeIf { it.isNotBlank() }
+        if (explicit != null) {
+            return when (explicit.uppercase()) {
+                "EDDSA", "ED25519" -> JWSAlgorithm.EdDSA
+                "ES256" -> JWSAlgorithm.ES256
+                "ES384" -> JWSAlgorithm.ES384
+                "ES512" -> JWSAlgorithm.ES512
+                else -> throw IllegalArgumentException("Unsupported SD-JWT JWS algorithm: '$explicit'")
+            }
+        }
+        val kms = getKms() ?: return JWSAlgorithm.EdDSA
+        return when (val pub = kms.getPublicKey(KeyId(keyId))) {
+            is org.trustweave.kms.results.GetPublicKeyResult.Success ->
+                when (pub.keyHandle.algorithm.uppercase()) {
+                    "ED25519", "EDDSA" -> JWSAlgorithm.EdDSA
+                    "P-256", "P256", "ES256" -> JWSAlgorithm.ES256
+                    "P-384", "P384", "ES384" -> JWSAlgorithm.ES384
+                    "P-521", "P521", "ES512" -> JWSAlgorithm.ES512
+                    else ->
+                        throw IllegalArgumentException(
+                            "Unsupported key algorithm '${pub.keyHandle.algorithm}' for SD-JWT signing (key '$keyId')",
+                        )
+                }
+            else -> JWSAlgorithm.EdDSA
+        }
+    }
+
+    private suspend fun resolveHolderPublicJwk(holderDid: Iri): Map<String, Any>? {
+        val didResolver = config.getDidResolver() ?: return null
+        val vm =
+            ProofEngineUtils.resolveVerificationMethod(
+                issuerIri = holderDid,
+                verificationMethodId = null,
+                didResolver = didResolver,
+                expectedProofPurpose = CredentialConstants.ProofPurposes.AUTHENTICATION,
+            ) ?: ProofEngineUtils.resolveVerificationMethod(
+                issuerIri = holderDid,
+                verificationMethodId = null,
+                didResolver = didResolver,
+                expectedProofPurpose = null,
+            ) ?: return null
+        val jwk = vm.publicKeyJwk ?: return null
+        return jwk.entries
+            .mapNotNull { (k, v) -> if (v != null) k to v else null }
+            .toMap()
+            .takeIf { it.isNotEmpty() }
+    }
+
+    private fun verifyIssuerJws(
+        signedJwt: SignedJWT,
+        verificationMethod: org.trustweave.did.model.VerificationMethod,
+    ): Boolean =
+        when (val alg = signedJwt.header.algorithm) {
+            JWSAlgorithm.EdDSA -> ProofEngineUtils.verifyEd25519Jws(signedJwt, verificationMethod)
+            JWSAlgorithm.ES256, JWSAlgorithm.ES384, JWSAlgorithm.ES512 ->
+                verifyEcdsaJws(signedJwt, alg, verificationMethod)
+            else -> false
+        }
+
+    private fun verifyEcdsaJws(
+        signedJwt: SignedJWT,
+        algorithm: JWSAlgorithm,
+        verificationMethod: org.trustweave.did.model.VerificationMethod,
+    ): Boolean {
+        val expectedCurve =
+            when (algorithm) {
+                JWSAlgorithm.ES256 -> Curve.P_256
+                JWSAlgorithm.ES384 -> Curve.P_384
+                JWSAlgorithm.ES512 -> Curve.P_521
+                else -> return false
+            }
+        val jwkMap = verificationMethod.publicKeyJwk ?: return false
+        if (jwkMap["kty"] as? String != "EC") return false
+        val crv = (jwkMap["crv"] as? String)?.let { runCatching { Curve.parse(it) }.getOrNull() }
+        if (crv != expectedCurve) return false
+        val x = jwkMap["x"] as? String ?: return false
+        val y = jwkMap["y"] as? String ?: return false
+        return try {
+            val ecKey = ECKey.Builder(expectedCurve, Base64URL(x), Base64URL(y)).build()
+            signedJwt.verify(ECDSAVerifier(ecKey.toECPublicKey()))
+        } catch (e: Exception) {
+            false
+        }
     }
 
     private suspend fun getIssuerVerificationMethod(
         issuerIri: Iri,
-        jwtString: String,
+        keyIdFromJwt: String?,
     ): org.trustweave.did.model.VerificationMethod? {
         if (!issuerIri.isDid) return null
         val didResolver = config.getDidResolver() ?: return null
-        val keyIdFromJwt =
-            try {
-                SignedJWT.parse(jwtString.substringBefore("~")).header.keyID
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (e: Exception) {
-                null
-            }
         // The issuer key signs assertions (credentials): it must be authorized under the
         // DID document's `assertionMethod` relationship, not merely present in
         // `verificationMethod` (fail closed on purpose mismatch).
@@ -1065,5 +1258,9 @@ internal class SdJwtProofEngine(
 
         private val SD_JWT_TYPS = listOf(SD_JWT_TYP_DC, SD_JWT_TYP_VC)
         private const val SD_ALG_SHA256 = "sha-256"
+        private const val MAX_SD_NESTING_DEPTH = 64
+        private val PRIVATE_JWK_PARAMS = setOf("d", "p", "q", "dp", "dq", "qi", "oth", "k")
+        private val SD_JWT_RESERVED_TOP_LEVEL_CLAIMS =
+            setOf("iss", "sub", "aud", "exp", "nbf", "iat", "jti", "vct", "cnf", "status", "vc", "_sd", "_sd_alg")
     }
 }

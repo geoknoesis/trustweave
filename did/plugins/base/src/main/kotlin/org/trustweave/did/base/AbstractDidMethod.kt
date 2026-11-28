@@ -179,10 +179,21 @@ abstract class AbstractDidMethod(
         }
     }
 
+    /** Counter of cache writes since the last full [enforceCacheBounds] sweep (guarded by [updateMutex]). */
+    private var writesSinceSweep = 0
+
+    /**
+     * Hook invoked under [updateMutex] whenever an entry is evicted from the local cache.
+     * Subclasses maintaining auxiliary per-DID maps (e.g. `didToKmsKeyId`, `didToTxHash`)
+     * should override this to remove the corresponding entry and prevent unbounded growth.
+     */
+    protected open fun onEvict(id: String) {}
+
     private fun evictEntry(id: String) {
         documents.remove(id)
         documentMetadata.remove(id)
         lastFetched.remove(id)
+        onEvict(id)
     }
 
     /** Number of cached entries (live and deactivated). Exposed for diagnostics and tests. */
@@ -412,7 +423,11 @@ abstract class AbstractDidMethod(
             // Create, an Update or a Deactivate, so it has nothing to say about `created`,
             // `updated` or `deactivated`.
             documentMetadata.putIfAbsent(didString, DidDocumentMetadata(created = created ?: fetchedAt))
-            enforceCacheBounds(keep = didString)
+            writesSinceSweep++
+            if (documents.size > maxCachedDocuments || documents.size > maxDeactivatedRecords || writesSinceSweep >= SWEEP_INTERVAL) {
+                writesSinceSweep = 0
+                enforceCacheBounds(keep = didString)
+            }
         }
     }
 
@@ -420,7 +435,7 @@ abstract class AbstractDidMethod(
      * Gets a stored DID document.
      *
      * @param did The DID identifier (can be Did object or String)
-     * @return The DID document or null if not found
+     * @return The DID document or null if not found or expired
      */
     protected fun getStoredDocument(did: Any): DidDocument? {
         val didString =
@@ -429,7 +444,14 @@ abstract class AbstractDidMethod(
                 is String -> did
                 else -> throw IllegalArgumentException("did must be Did or String, got ${did::class}")
             }
-        return documents[didString]
+        val doc = documents[didString] ?: return null
+        if (documentMetadata[didString]?.deactivated != true) {
+            val fetched = lastFetched[didString]
+            if (fetched != null && Clock.System.now() - fetched > cacheTtl) {
+                return null
+            }
+        }
+        return doc
     }
 
     /**
@@ -558,6 +580,7 @@ abstract class AbstractDidMethod(
     private companion object {
         const val DEFAULT_MAX_CACHED_DOCUMENTS = 10_000
         const val DEFAULT_MAX_DEACTIVATED_RECORDS = 100_000
+        const val SWEEP_INTERVAL = 100
         val DEFAULT_CACHE_TTL: kotlin.time.Duration = kotlin.time.Duration.parse("PT24H")
     }
 }

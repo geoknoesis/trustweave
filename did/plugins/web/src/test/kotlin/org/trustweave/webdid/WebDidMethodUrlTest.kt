@@ -209,4 +209,42 @@ class WebDidMethodUrlTest {
             method.getDocumentUrl("did:web:example.com::user")
         }
     }
+
+    @Test
+    fun `multiple colons in decoded host are rejected`() {
+        assertThrows<IllegalArgumentException> {
+            method.getDocumentUrl("did:web:example.com%3A8080%3A9090")
+        }
+    }
+
+    @Test
+    fun `invalid or out-of-range ports in decoded host are rejected`() {
+        for (did in listOf(
+            "did:web:example.com%3A0",
+            "did:web:example.com%3A65536",
+            "did:web:example.com%3Aabc",
+            "did:web:example.com%3A",
+        )) {
+            assertThrows<IllegalArgumentException>(did) { method.getDocumentUrl(did) }
+        }
+    }
+
+    @Test
+    fun `non-RFC-1123 hostnames are rejected`() {
+        for (did in listOf(
+            "did:web:-bad.example.com",
+            "did:web:bad-.example.com",
+            "did:web:bad..example.com",
+            "did:web:bad_host.example.com",
+        )) {
+            assertThrows<IllegalArgumentException>(did) { method.getDocumentUrl(did) }
+        }
+    }
+
+    @Test
+    fun `percent-encoded whitespace in path segment is rejected`() {
+        assertThrows<IllegalArgumentException> {
+            method.getDocumentUrl("did:web:example.com:user%20alice")
+        }
+    }
 }

@@ -221,4 +221,90 @@ class Oidc4VciProofRobustnessTest {
                 }
             assertTrue(err.message.orEmpty().contains("private key"))
         }
+
+    @Test
+    fun `ES256 and ES384 proof-of-possession JWTs verify and reject tampered signatures`() =
+        runBlocking<Unit> {
+            val curves =
+                listOf(
+                    Triple("ES256", "secp256r1", "P-256"),
+                    Triple("ES384", "secp384r1", "P-384"),
+                )
+            for ((alg, stdCurve, jwkCrv) in curves) {
+                val coordLen = if (alg == "ES256") 32 else 48
+                val jcaSigAlg = if (alg == "ES256") "SHA256withECDSAinP1363Format" else "SHA384withECDSAinP1363Format"
+                val kp =
+                    KeyPairGenerator
+                        .getInstance("EC")
+                        .apply { initialize(java.security.spec.ECGenParameterSpec(stdCurve)) }
+                        .generateKeyPair()
+                val pub = kp.public as java.security.interfaces.ECPublicKey
+                fun toFixedBytes(bi: java.math.BigInteger): ByteArray {
+                    val raw = bi.toByteArray()
+                    return when {
+                        raw.size == coordLen -> raw
+                        raw.size > coordLen -> raw.copyOfRange(raw.size - coordLen, raw.size)
+                        else -> ByteArray(coordLen - raw.size) + raw
+                    }
+                }
+                val header =
+                    buildJsonObject {
+                        put("alg", alg)
+                        put("typ", "openid4vci-proof+jwt")
+                        put(
+                            "jwk",
+                            buildJsonObject {
+                                put("kty", "EC")
+                                put("crv", jwkCrv)
+                                put("x", enc.encodeToString(toFixedBytes(pub.w.affineX)))
+                                put("y", enc.encodeToString(toFixedBytes(pub.w.affineY)))
+                            },
+                        )
+                    }
+
+                val svc = service(RecordingBuilder())
+                val tok = token(svc, "T")
+                val payload =
+                    buildJsonObject {
+                        put("aud", issuerUrl)
+                        put("nonce", tok.cNonce)
+                        put("iat", System.currentTimeMillis() / 1000L)
+                    }
+                val h = enc.encodeToString(header.toString().toByteArray())
+                val p = enc.encodeToString(payload.toString().toByteArray())
+                val sig =
+                    Signature
+                        .getInstance(jcaSigAlg)
+                        .apply {
+                            initSign(kp.private)
+                            update("$h.$p".toByteArray())
+                        }.sign()
+
+                // Tampered signature must fail
+                val badSig = sig.copyOf().also { it[0] = (it[0].toInt() xor 0xFF).toByte() }
+                val err =
+                    assertFailsWith<InvalidProofException>("tampered $alg proof must fail") {
+                        svc.issueCredential(tok.accessToken, "jwt_vc_json", emptyList(), "$h.$p.${enc.encodeToString(badSig)}")
+                    }
+
+                // Re-sign with the fresh nonce returned by the rejection
+                val freshPayload =
+                    buildJsonObject {
+                        put("aud", issuerUrl)
+                        put("nonce", err.freshCNonce)
+                        put("iat", System.currentTimeMillis() / 1000L)
+                    }
+                val fp = enc.encodeToString(freshPayload.toString().toByteArray())
+                val freshSig =
+                    Signature
+                        .getInstance(jcaSigAlg)
+                        .apply {
+                            initSign(kp.private)
+                            update("$h.$fp".toByteArray())
+                        }.sign()
+
+                val issued = svc.issueCredential(tok.accessToken, "jwt_vc_json", emptyList(), "$h.$fp.${enc.encodeToString(freshSig)}")
+                assertEquals("cred-T", issued.credential, "valid $alg proof must issue credential")
+            }
+        }
 }

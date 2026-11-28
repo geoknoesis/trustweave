@@ -44,7 +44,7 @@ class KmsSecretResolver(
     /** Loads [kids] from the local key store into the cache without blocking. */
     suspend fun preload(kids: Collection<String>) {
         for (kid in kids) {
-            lookupSuspending(kid)?.let { keyCache[kid] = it }
+            lookupSuspending(kid)?.let { putCached(kid, it) }
         }
     }
 
@@ -52,7 +52,24 @@ class KmsSecretResolver(
         keyCache[secretId]?.let { return it }
         return BlockingSecretLookup
             .lookup(secretId) { lookupSuspending(secretId) }
-            ?.also { keyCache[secretId] = it }
+            ?.also { putCached(secretId, it) }
+    }
+
+    private fun putCached(
+        kid: String,
+        secret: Secret,
+    ) {
+        if (keyCache.size >= MAX_CACHE_ENTRIES && !keyCache.containsKey(kid)) {
+            val iterator = keyCache.keys.iterator()
+            while (keyCache.size >= MAX_CACHE_ENTRIES && iterator.hasNext()) {
+                keyCache.remove(iterator.next())
+            }
+        }
+        keyCache[kid] = secret
+    }
+
+    companion object {
+        const val MAX_CACHE_ENTRIES = 1024
     }
 
     private suspend fun lookupSuspending(secretId: String): Secret? {

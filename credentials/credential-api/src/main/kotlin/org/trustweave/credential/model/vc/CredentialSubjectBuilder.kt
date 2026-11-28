@@ -107,6 +107,10 @@ fun subject(
 class SubjectBuilder(
     private var id: Iri? = null,
 ) {
+    companion object {
+        private val IRI_SCHEME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:.*")
+    }
+
     internal val properties = mutableMapOf<String, JsonElement>()
 
     /**
@@ -117,7 +121,7 @@ class SubjectBuilder(
      */
     fun id(idString: String) {
         require(idString.isNotBlank()) { "Subject ID cannot be blank" }
-        require(idString.matches(Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:.*"))) {
+        require(idString.matches(IRI_SCHEME_REGEX)) {
             "Subject ID must be a valid IRI (URI, URL, DID, URN, etc.) with a scheme. " +
                 "Examples: 'https://example.com/subject', 'did:example:123', 'urn:example:subject'. " +
                 "Got: $idString"

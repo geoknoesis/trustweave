@@ -35,6 +35,8 @@ dependencies {
     // CBOR support for binary credential encoding
     implementation(libs.jackson.dataformat.cbor)
     implementation(libs.jackson.module.kotlin)
+    // SSRF-guarded HTTP client for opt-in remote JSON-LD context loading
+    implementation(libs.okhttp)
 
     // Test dependencies
     testImplementation(project(":testkit"))

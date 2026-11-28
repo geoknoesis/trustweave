@@ -61,6 +61,10 @@ import java.time.Duration
 class StandardUniversalRegistrarAdapter(
     private val apiKey: String? = null,
 ) : UniversalRegistrarProtocolAdapter {
+    companion object {
+        private val json = Json { ignoreUnknownKeys = true }
+    }
+
     override fun withApiKey(apiKey: String): UniversalRegistrarProtocolAdapter = StandardUniversalRegistrarAdapter(apiKey)
 
     /** Adds `Authorization: Bearer <apiKey>` when configured; refuses cleartext http to non-loopback hosts. */
@@ -284,7 +288,6 @@ class StandardUniversalRegistrarAdapter(
         }
 
     private fun parseRegistrationResponse(jsonString: String): DidRegistrationResponse {
-        val json = Json { ignoreUnknownKeys = true }
         val jsonObject = json.parseToJsonElement(jsonString).jsonObject
 
         val jobId = jsonObject["jobId"]?.jsonPrimitive?.content

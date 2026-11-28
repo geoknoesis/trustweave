@@ -6,6 +6,8 @@ import java.net.URI
  * Refuses to send credentials (API keys, bearer tokens) over cleartext HTTP.
  */
 object CredentialTransport {
+    private val LOOPBACK_IPV4_REGEX = Regex("^127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}$")
+
     /**
      * Throws [IllegalArgumentException] when [baseUrl] is `http://` and [hasCredentials] is true
      * and the host is not a loopback address. `https://` is always accepted, and so is `http://`
@@ -37,5 +39,5 @@ object CredentialTransport {
         host == "localhost" ||
             host == "::1" ||
             host == "0:0:0:0:0:0:0:1" ||
-            Regex("^127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}$").matches(host)
+            LOOPBACK_IPV4_REGEX.matches(host)
 }

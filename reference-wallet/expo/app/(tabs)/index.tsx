@@ -121,6 +121,17 @@ export default function HomeScreen() {
     )
   }, [credentials, query])
 
+  const attentionStats = useMemo(() => {
+    let expired = 0
+    let expiring = 0
+    for (const c of credentials) {
+      const b = credentialTrustBadge(c)
+      if (b.label === 'Expired') expired += 1
+      else if (b.label === 'Expiring soon') expiring += 1
+    }
+    return { expired, expiring }
+  }, [credentials])
+
   if (error) {
     return (
       <View style={[s.center, s.flex, { backgroundColor: t.bg }]}>
@@ -148,16 +159,6 @@ export default function HomeScreen() {
   }
 
   const count = credentials.length
-  const attentionStats = useMemo(() => {
-    let expired = 0
-    let expiring = 0
-    for (const c of credentials) {
-      const b = credentialTrustBadge(c)
-      if (b.label === 'Expired') expired += 1
-      else if (b.label === 'Expiring soon') expiring += 1
-    }
-    return { expired, expiring }
-  }, [credentials])
 
   return (
     <>

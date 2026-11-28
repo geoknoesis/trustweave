@@ -1,15 +1,18 @@
 package org.trustweave.credential.siop
 
 import com.nimbusds.jose.JWSAlgorithm
+import com.nimbusds.jose.JWSHeader
 import com.nimbusds.jose.JWSVerifier
 import com.nimbusds.jose.crypto.ECDSAVerifier
-import com.nimbusds.jose.crypto.Ed25519Verifier
 import com.nimbusds.jose.crypto.RSASSAVerifier
+import com.nimbusds.jose.jca.JCAContext
+import com.nimbusds.jose.jwk.Curve
 import com.nimbusds.jose.jwk.ECKey
 import com.nimbusds.jose.jwk.JWK
 import com.nimbusds.jose.jwk.JWKSet
 import com.nimbusds.jose.jwk.OctetKeyPair
 import com.nimbusds.jose.jwk.RSAKey
+import com.nimbusds.jose.util.Base64URL
 import com.nimbusds.jwt.JWTParser
 import com.nimbusds.jwt.PlainJWT
 import com.nimbusds.jwt.SignedJWT
@@ -47,7 +50,9 @@ import org.trustweave.did.model.VerificationMethod
 import org.trustweave.did.resolver.DidResolutionResult
 import org.trustweave.did.resolver.DidResolver
 import org.trustweave.kms.KeyManagementService
+import org.trustweave.kms.results.GetPublicKeyResult
 import org.trustweave.kms.results.SignResult
+import org.trustweave.kms.util.EcdsaSignatureCodec
 import java.net.URLDecoder
 import java.security.KeyFactory
 import java.security.PublicKey
@@ -84,12 +89,20 @@ private val ED25519_SPKI_PREFIX =
         0x00,
     )
 
-class SiopV2Service(
+private val siopLenientJson = Json { ignoreUnknownKeys = true }
+
+private val siopCompactJson =
+    Json {
+        ignoreUnknownKeys = true
+        prettyPrint = false
+        encodeDefaults = false
+    }
+
+class SiopV2Service private constructor(
     private val kms: KeyManagementService,
-    private val config: SiopV2Config = SiopV2Config(),
-    private val httpClient: OkHttpClient =
-        org.trustweave.core.net
-            .ssrfGuardedOkHttpClient(),
+    private val config: SiopV2Config,
+    private val httpClient: OkHttpClient,
+    private val ownsHttpClient: Boolean,
     /**
      * Resolver used to pin request-object signing keys to the verifier's DID document
      * when the request's `client_id` is a DID (or `client_id_scheme=did`).
@@ -102,8 +115,32 @@ class SiopV2Service(
      * Fail-closed: a signed request object with a DID `client_id` is REJECTED when this
      * resolver is `null`, because the verifier identity cannot be authenticated.
      */
-    private val didResolver: DidResolver? = null,
-) {
+    private val didResolver: DidResolver?,
+) : AutoCloseable {
+    constructor(
+        kms: KeyManagementService,
+        config: SiopV2Config = SiopV2Config(),
+        httpClient: OkHttpClient? = null,
+        didResolver: DidResolver? = null,
+    ) : this(
+        kms = kms,
+        config = config,
+        httpClient =
+            httpClient
+                ?: org.trustweave.core.net
+                    .ssrfGuardedOkHttpClient(),
+        ownsHttpClient = httpClient == null,
+        didResolver = didResolver,
+    )
+
+    override fun close() {
+        if (ownsHttpClient) {
+            httpClient.dispatcher.executorService.shutdown()
+            httpClient.connectionPool.evictAll()
+            httpClient.cache?.close()
+        }
+    }
+
     private val sessions = ExpiringStore<SiopV2Session>()
 
     /** Creates a SIOPv2 authorization request. Returns the session ID and request object. */
@@ -157,7 +194,7 @@ class SiopV2Service(
                         (if (parts.size > 1) URLDecoder.decode(parts[1], "UTF-8") else "")
                 }
             val requestUri = params["request_uri"]
-            val json = Json { ignoreUnknownKeys = true }
+            val json = siopLenientJson
             var signed = false
             val requestJson: JsonObject =
                 if (requestUri != null) {
@@ -241,12 +278,15 @@ class SiopV2Service(
         withContext(Dispatchers.IO) {
             val request = session.request
             val now = System.currentTimeMillis() / 1000
+            val needsIdToken = request.responseType.contains("id_token")
+            val needsVpToken = request.responseType.contains("vp_token") && presentation != null
+            val signingAlg = if (needsIdToken || needsVpToken) resolveJwtAlgorithm(keyId) else "EdDSA"
 
             val idToken: String? =
-                if (request.responseType.contains("id_token")) {
+                if (needsIdToken) {
                     val header =
                         buildJsonObject {
-                            put("alg", "EdDSA")
+                            put("alg", signingAlg)
                             put("typ", "JWT")
                             put("kid", keyId)
                         }
@@ -285,7 +325,7 @@ class SiopV2Service(
                 if (request.responseType.contains("vp_token") && presentation != null) {
                     val header =
                         buildJsonObject {
-                            put("alg", "EdDSA")
+                            put("alg", signingAlg)
                             put("typ", "JWT")
                             put("kid", keyId)
                         }
@@ -336,13 +376,8 @@ class SiopV2Service(
         httpsOrLoopbackViolation(responseUri)?.let {
             throw SiopV2Exception("INSECURE_RESPONSE_URI", "response_uri $it")
         }
-        val json =
-            Json {
-                ignoreUnknownKeys = true
-                encodeDefaults = false
-            }
         val body =
-            json
+            siopCompactJson
                 .encodeToString(SiopV2AuthorizationResponse.serializer(), response)
                 .toRequestBody("application/json".toMediaType())
         val httpRequest =
@@ -450,8 +485,7 @@ class SiopV2Service(
                 )
             }
 
-        val lenientJson = Json { ignoreUnknownKeys = true }
-        val claimsJson = lenientJson.parseToJsonElement(signedJwt.payload.toString()).jsonObject
+        val claimsJson = siopLenientJson.parseToJsonElement(signedJwt.payload.toString()).jsonObject
 
         val claimClientId = (claimsJson["client_id"] as? JsonPrimitive)?.contentOrNull
         val claimClientIdScheme = (claimsJson["client_id_scheme"] as? JsonPrimitive)?.contentOrNull
@@ -767,11 +801,66 @@ class SiopV2Service(
             when (jwk) {
                 is ECKey -> ECDSAVerifier(jwk.toPublicJWK())
                 is RSAKey -> RSASSAVerifier(jwk)
-                is OctetKeyPair -> Ed25519Verifier(jwk.toPublicJWK())
+                is OctetKeyPair -> jcaEd25519Verifier(jwk)
                 else -> null
             }
         } catch (_: Throwable) {
             null
+        }
+
+    /**
+     * Builds a JCA `Signature.getInstance("Ed25519")` [JWSVerifier] without requiring
+     * Nimbus' optional `com.google.crypto.tink` dependency.
+     */
+    private fun jcaEd25519Verifier(jwk: OctetKeyPair): JWSVerifier? {
+        if (jwk.curve != Curve.Ed25519) return null
+        val publicKey = createEd25519PublicKey(jwk.decodedX ?: return null) ?: return null
+        return object : JWSVerifier {
+            private val jcaContext = JCAContext()
+
+            override fun supportedJWSAlgorithms(): Set<JWSAlgorithm> = setOf(JWSAlgorithm.EdDSA)
+
+            override fun getJCAContext(): JCAContext = jcaContext
+
+            override fun verify(
+                header: JWSHeader,
+                signingInput: ByteArray,
+                signature: Base64URL,
+            ): Boolean {
+                if (header.algorithm != JWSAlgorithm.EdDSA) return false
+                val sigBytes = signature.decode()
+                if (sigBytes.size != ED25519_SIGNATURE_LENGTH_BYTES) return false
+                return try {
+                    val sig = java.security.Signature.getInstance("Ed25519")
+                    sig.initVerify(publicKey)
+                    sig.update(signingInput)
+                    sig.verify(sigBytes)
+                } catch (_: Exception) {
+                    false
+                }
+            }
+        }
+    }
+
+    private suspend fun resolveJwtAlgorithm(keyId: String): String =
+        when (val pub = kms.getPublicKey(KeyId(keyId))) {
+            is GetPublicKeyResult.Success ->
+                when (pub.keyHandle.algorithm.uppercase()) {
+                    "ED25519", "EDDSA" -> "EdDSA"
+                    "P-256", "P256", "SECP256R1", "ES256" -> "ES256"
+                    "P-384", "P384", "SECP384R1", "ES384" -> "ES384"
+                    "P-521", "P521", "SECP521R1", "ES512" -> "ES512"
+                    "SECP256K1", "ES256K" -> "ES256K"
+                    "RSA", "RS256" -> "RS256"
+                    "RS384" -> "RS384"
+                    "RS512" -> "RS512"
+                    else ->
+                        throw SiopV2Exception(
+                            "UNSUPPORTED_ALGORITHM",
+                            "Unsupported KMS key algorithm '${pub.keyHandle.algorithm}' for SIOPv2 JWT signing (key '$keyId')",
+                        )
+                }
+            else -> "EdDSA"
         }
 
     private suspend fun signJwt(
@@ -779,19 +868,14 @@ class SiopV2Service(
         payload: JsonObject,
         keyId: String,
     ): String {
-        val json =
-            Json {
-                prettyPrint = false
-                encodeDefaults = false
-            }
         val enc = Base64.getUrlEncoder().withoutPadding()
         val headerB64 =
             enc.encodeToString(
-                json.encodeToString(JsonObject.serializer(), header).toByteArray(),
+                siopCompactJson.encodeToString(JsonObject.serializer(), header).toByteArray(),
             )
         val payloadB64 =
             enc.encodeToString(
-                json.encodeToString(JsonObject.serializer(), payload).toByteArray(),
+                siopCompactJson.encodeToString(JsonObject.serializer(), payload).toByteArray(),
             )
         val signingInput = "$headerB64.$payloadB64".toByteArray()
         val signResult = kms.sign(KeyId(keyId), signingInput)
@@ -805,6 +889,36 @@ class SiopV2Service(
                 is SignResult.Failure.Error ->
                     throw SiopV2Exception("SIGN_FAILED", signResult.reason)
             }
-        return "$headerB64.$payloadB64.${enc.encodeToString(sig)}"
+        val jwsAlg = (header["alg"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val normalizedSig = ensureP1363EcdsaJwsSignature(sig, jwsAlg)
+        return "$headerB64.$payloadB64.${enc.encodeToString(normalizedSig)}"
+    }
+
+    /**
+     * Transcodes ECDSA ASN.1 DER signatures to IEEE P1363 (`r || s`) as required by RFC 7518 §3.4.
+     * Signatures already in P1363 form (and non-ECDSA algorithms such as EdDSA/RS256) pass through.
+     */
+    private fun ensureP1363EcdsaJwsSignature(
+        signature: ByteArray,
+        jwsAlg: String,
+    ): ByteArray {
+        val fieldSize =
+            when (jwsAlg.uppercase()) {
+                "ES256", "ES256K" -> 32
+                "ES384" -> 48
+                "ES512" -> 66
+                else -> return signature
+            }
+        val expectedLength = fieldSize * 2
+        return when {
+            signature.size == expectedLength -> signature
+            EcdsaSignatureCodec.isDer(signature) -> EcdsaSignatureCodec.derToP1363(signature, fieldSize)
+            else ->
+                throw SiopV2Exception(
+                    "SIGN_FAILED",
+                    "ECDSA signature for $jwsAlg is neither IEEE P1363 ($expectedLength bytes) " +
+                        "nor ASN.1 DER (got ${signature.size} bytes)",
+                )
+        }
     }
 }

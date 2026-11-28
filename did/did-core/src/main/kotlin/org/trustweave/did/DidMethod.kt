@@ -121,4 +121,15 @@ interface DidMethod : DidMethodResolver {
      * @return true if the DID was successfully deactivated
      */
     suspend fun deactivateDid(did: Did): Boolean
+
+    /**
+     * Returns the underlying KMS key ID associated with a locally created [did], or `null`
+     * when this method derives the KMS key ID from the verification method fragment or has no
+     * local record for [did].
+     *
+     * Methods such as `did:key` encode the multibase public key in the verification method
+     * fragment per W3C did:key §3.2 (`did:key:z6Mk...#z6Mk...`), while external KMS backends
+     * (e.g. Vault Transit) store keys under opaque key IDs (e.g. `transit/keys/key-<uuid>`).
+     */
+    fun kmsKeyIdFor(did: Did): org.trustweave.core.identifiers.KeyId? = null
 }

@@ -171,6 +171,13 @@ class PolygonBlockchainAnchorClientTest {
     }
 
     @Test
+    fun `should reject mainnet without explicit rpcUrl`() {
+        assertFailsWith<BlockchainException.ConfigurationFailed> {
+            PolygonBlockchainAnchorClient(PolygonBlockchainAnchorClient.MAINNET)
+        }
+    }
+
+    @Test
     fun `should reject unsupported chain ID`() {
         try {
             PolygonBlockchainAnchorClient("eip155:1") // Ethereum mainnet
@@ -207,7 +214,9 @@ class PolygonIntegrationTest {
 
     @Test
     fun `should discover and register via SPI`() {
-        val result = PolygonIntegration.discoverAndRegister()
+        val result = PolygonIntegration.discoverAndRegister(
+            options = mapOf("rpcUrl" to "https://polygon-rpc.example.com")
+        )
         assertTrue(result.registeredChains.isNotEmpty())
         assertTrue(result.registeredChains.contains(PolygonBlockchainAnchorClient.MAINNET))
         assertTrue(result.registeredChains.contains(PolygonBlockchainAnchorClient.AMOY))

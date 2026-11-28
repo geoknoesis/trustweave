@@ -10,8 +10,14 @@
  */
 import { decodeSdJwtVc } from './sdjwt'
 import { b64uDecodeString } from './crypto'
-import { humanClaimName } from './credentialDisplay'
 import type { StoredCredential } from './storage'
+
+export function humanClaimName(name: string): string {
+  return name
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase())
+}
 
 export interface ClaimRow {
   /** Stable React key. */

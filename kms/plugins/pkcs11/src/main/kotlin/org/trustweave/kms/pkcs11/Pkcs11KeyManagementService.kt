@@ -427,7 +427,7 @@ class Pkcs11KeyManagementService(
         val notBefore = Date(System.currentTimeMillis() - 60_000L)
         // 100 years; placeholder lifetime is irrelevant — the cert is overwritten or never trusted.
         val notAfter = Date(notBefore.time + 100L * 365 * 24 * 3600 * 1000)
-        val serial = BigInteger(64, java.security.SecureRandom())
+        val serial = BigInteger(64, secureRandom)
 
         val sigAlg =
             when (algorithm) {
@@ -476,6 +476,8 @@ class Pkcs11KeyManagementService(
     }
 
     companion object {
+        private val secureRandom = java.security.SecureRandom()
+
         /**
          * Upper-bound algorithm set TrustWeave attempts on PKCS#11. Actual support is discovered
          * at key-generation time — a given token may support a strict subset.

@@ -48,7 +48,7 @@ class SiopV2UnsignedDidRequestTest {
             put("nonce", "n")
         }.toString()
 
-    private fun url(extra: String) = "siopv2://authorize?request_uri=${server.url("/request")}&$extra"
+    private fun url(extra: String) = "siopv2://authorize?request_uri=http://127.0.0.1:${server.port}/request&$extra"
 
     @Test
     fun `unsigned JSON request for a DID client_id in the URL is refused`() =

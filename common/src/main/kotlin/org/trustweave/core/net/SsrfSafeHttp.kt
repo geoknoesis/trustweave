@@ -44,7 +44,6 @@ public object SsrfBlockingDns : Dns {
  * and also closes the resolve-then-connect gap.
  */
 internal class SsrfGuardedSocketFactory(
-    private val delegate: SocketFactory = SocketFactory.getDefault(),
     private val isDisallowed: (InetAddress) -> Boolean = PrivateNetworkGuard::isDisallowed,
 ) : SocketFactory() {
     private fun guarded(): Socket =
@@ -118,6 +117,8 @@ internal fun ssrfGuardedClientBuilder(
         .Builder()
         .dns(dns)
         .socketFactory(SsrfGuardedSocketFactory(isDisallowed = isDisallowed))
+        // Refuse HTTPS -> HTTP downgrade redirects so attacker-controlled redirects cannot strip TLS.
+        .followSslRedirects(false)
         // A proxy resolves the target itself, so neither the Dns nor the connect-time guard would
         // see the real destination.
         .proxy(Proxy.NO_PROXY)

@@ -18,6 +18,12 @@ import org.trustweave.credential.model.vc.VerifiableCredential
 import org.trustweave.credential.model.vc.VerifiablePresentation
 import java.util.UUID
 
+private val chapiJson =
+    Json {
+        prettyPrint = false
+        encodeDefaults = false
+    }
+
 /**
  * CHAPI (Credential Handler API) service.
  *
@@ -151,13 +157,8 @@ class ChapiService {
             val credentialId = credential.id?.value ?: UUID.randomUUID().toString()
 
             // Create CHAPI-compatible credential
-            val json =
-                Json {
-                    prettyPrint = false
-                    encodeDefaults = false
-                }
             val credentialJson =
-                json.encodeToJsonElement(
+                chapiJson.encodeToJsonElement(
                     VerifiableCredential.serializer(),
                     credential,
                 )
@@ -297,13 +298,8 @@ class ChapiService {
             val presentationId = UUID.randomUUID().toString()
 
             // Create CHAPI-compatible presentation
-            val json =
-                Json {
-                    prettyPrint = false
-                    encodeDefaults = false
-                }
             val presentationJson =
-                json.encodeToJsonElement(
+                chapiJson.encodeToJsonElement(
                     VerifiablePresentation.serializer(),
                     presentation,
                 )

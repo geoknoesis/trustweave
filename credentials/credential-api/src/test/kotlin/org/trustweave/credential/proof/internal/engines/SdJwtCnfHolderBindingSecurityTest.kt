@@ -419,4 +419,315 @@ class SdJwtCnfHolderBindingSecurityTest {
             // envelope holder (which here is the genuine holder).
             assertValid(result, "cnf-less legacy presentation must keep verifying (envelope-holder binding)")
         }
+
+    // --- JWK-only cnf.jwk & ECDSA (ES256) KB-JWT verification --------------------------------
+
+    @Test
+    fun `jwk-only cnf_jwk with ES256 KB-JWT verifies and rejects wrong key`() =
+        runBlocking<Unit> {
+            val rig = TestRig()
+            val holderKeyGen = java.security.KeyPairGenerator.getInstance("EC")
+            holderKeyGen.initialize(java.security.spec.ECGenParameterSpec("secp256r1"))
+            val holderKp = holderKeyGen.generateKeyPair()
+            val holderEcJwk =
+                com.nimbusds.jose.jwk.ECKey
+                    .Builder(
+                        com.nimbusds.jose.jwk.Curve.P_256,
+                        holderKp.public as java.security.interfaces.ECPublicKey,
+                    ).privateKey(holderKp.private as java.security.interfaces.ECPrivateKey)
+                    .build()
+            val holderPublicJwkJson = holderEcJwk.toPublicJWK().toJSONString()
+
+            val b64 = Base64.getUrlEncoder().withoutPadding()
+            val claims = mapOf("role" to JsonPrimitive("auditor"))
+            val discJson = """["salt-jwk-1","role","auditor"]"""
+            val discB64 = b64.encodeToString(discJson.toByteArray(Charsets.UTF_8))
+            val digest = b64.encodeToString(MessageDigest.getInstance("SHA-256").digest(discB64.toByteArray(Charsets.UTF_8)))
+
+            val issuerVm = rig.issuerDocument.verificationMethod.first()
+            val issuerKeyId = issuerVm.id.value.substringAfter("#")
+            val issuerHeader = b64.encodeToString("""{"alg":"EdDSA","typ":"dc+sd-jwt","kid":"${issuerVm.id.value}"}""".toByteArray(Charsets.UTF_8))
+            val issuerPayload =
+                b64.encodeToString(
+                    (
+                        """{"iss":"${rig.issuerDocument.id.value}","sub":"${rig.holderDocument.id.value}",""" +
+                            """"iat":${Clock.System.now().epochSeconds},"_sd_alg":"sha-256",""" +
+                            """"cnf":{"jwk":$holderPublicJwkJson},""" +
+                            """"vct":"VerifiableCredential","vc":{""" +
+                            """"@context":["https://www.w3.org/2018/credentials/v1"],""" +
+                            """"type":["VerifiableCredential"],""" +
+                            """"credentialSubject":{"id":"${rig.holderDocument.id.value}","_sd":["$digest"]}}}"""
+                    ).toByteArray(Charsets.UTF_8),
+                )
+            val issuerSig = (rig.kms.sign(KeyId(issuerKeyId), "$issuerHeader.$issuerPayload".toByteArray(Charsets.UTF_8)) as SignResult.Success).signature
+            val issuerJwt = "$issuerHeader.$issuerPayload.${b64.encodeToString(issuerSig)}"
+            val withoutKb = "$issuerJwt~$discB64~"
+            val sdHash = b64.encodeToString(MessageDigest.getInstance("SHA-256").digest(withoutKb.toByteArray(Charsets.UTF_8)))
+
+            val kbHeader =
+                com.nimbusds.jose.JWSHeader
+                    .Builder(com.nimbusds.jose.JWSAlgorithm.ES256)
+                    .type(com.nimbusds.jose.JOSEObjectType("kb+jwt"))
+                    .build()
+            val kbClaims =
+                com.nimbusds.jwt.JWTClaimsSet
+                    .Builder()
+                    .issueTime(java.util.Date.from(java.time.Instant.now()))
+                    .audience("verifier.example.com")
+                    .claim("nonce", "nonce-123")
+                    .claim("sd_hash", sdHash)
+                    .build()
+            val validKbJwt = SignedJWT(kbHeader, kbClaims).apply { sign(com.nimbusds.jose.crypto.ECDSASigner(holderEcJwk)) }
+
+            val credential =
+                VerifiableCredential(
+                    id = CredentialId("urn:uuid:${UUID.randomUUID()}"),
+                    type = listOf(CredentialType.fromString("VerifiableCredential")),
+                    issuer = Issuer.IriIssuer(Iri(rig.issuerDocument.id.value)),
+                    issuanceDate = Clock.System.now(),
+                    credentialSubject = CredentialSubject(id = Iri(rig.holderDocument.id.value), claims = claims),
+                    proof = CredentialProof.SdJwtVcProof(sdJwtVc = withoutKb + validKbJwt.serialize(), disclosures = listOf(discB64)),
+                )
+            val presentation =
+                org.trustweave.credential.model.vc.VerifiablePresentation(
+                    type = listOf(CredentialType.fromString("VerifiablePresentation")),
+                    holder = Iri(rig.holderDocument.id.value),
+                    verifiableCredential = listOf(credential),
+                    proof = credential.proof,
+                    challenge = "nonce-123",
+                    domain = "verifier.example.com",
+                )
+
+            val validResult = rig.service.verifyPresentation(presentation, null, defaultKbOptions())
+            assertValid(validResult, "JWK-only cnf.jwk with matching ES256 KB-JWT must verify")
+
+            val otherKp = holderKeyGen.generateKeyPair()
+            val otherEcJwk =
+                com.nimbusds.jose.jwk.ECKey
+                    .Builder(
+                        com.nimbusds.jose.jwk.Curve.P_256,
+                        otherKp.public as java.security.interfaces.ECPublicKey,
+                    ).privateKey(otherKp.private as java.security.interfaces.ECPrivateKey)
+                    .build()
+            val wrongKeyKb = SignedJWT(kbHeader, kbClaims).apply { sign(com.nimbusds.jose.crypto.ECDSASigner(otherEcJwk)) }
+            val wrongKeyProof = CredentialProof.SdJwtVcProof(sdJwtVc = withoutKb + wrongKeyKb.serialize(), disclosures = listOf(discB64))
+            val wrongKeyPres =
+                presentation.copy(
+                    verifiableCredential = listOf(credential.copy(proof = wrongKeyProof)),
+                    proof = wrongKeyProof,
+                )
+            assertInvalid(
+                rig.service.verifyPresentation(wrongKeyPres, null, defaultKbOptions()),
+                "KB-JWT signed by a different EC key than cnf.jwk must be rejected",
+            )
+        }
+
+    @Test
+    fun `jwk-only cnf_jwk presentation verifies cleanly with a non-DID holder IRI`() =
+        runBlocking<Unit> {
+            val rig = TestRig()
+            val holderKeyGen = java.security.KeyPairGenerator.getInstance("EC")
+            holderKeyGen.initialize(java.security.spec.ECGenParameterSpec("secp256r1"))
+            val holderKp = holderKeyGen.generateKeyPair()
+            val holderEcJwk =
+                com.nimbusds.jose.jwk.ECKey
+                    .Builder(
+                        com.nimbusds.jose.jwk.Curve.P_256,
+                        holderKp.public as java.security.interfaces.ECPublicKey,
+                    ).privateKey(holderKp.private as java.security.interfaces.ECPrivateKey)
+                    .build()
+            val holderPublicJwkJson = holderEcJwk.toPublicJWK().toJSONString()
+            val nonDidHolder = Iri("urn:example:wallet-holder:42")
+
+            val b64 = Base64.getUrlEncoder().withoutPadding()
+            val claims = mapOf("role" to JsonPrimitive("reviewer"))
+            val discJson = """["salt-jwk-nondid","role","reviewer"]"""
+            val discB64 = b64.encodeToString(discJson.toByteArray(Charsets.UTF_8))
+            val digest = b64.encodeToString(MessageDigest.getInstance("SHA-256").digest(discB64.toByteArray(Charsets.UTF_8)))
+
+            val issuerVm = rig.issuerDocument.verificationMethod.first()
+            val issuerKeyId = issuerVm.id.value.substringAfter("#")
+            val issuerHeader = b64.encodeToString("""{"alg":"EdDSA","typ":"dc+sd-jwt","kid":"${issuerVm.id.value}"}""".toByteArray(Charsets.UTF_8))
+            val issuerPayload =
+                b64.encodeToString(
+                    (
+                        """{"iss":"${rig.issuerDocument.id.value}","sub":"${nonDidHolder.value}",""" +
+                            """"iat":${Clock.System.now().epochSeconds},"_sd_alg":"sha-256",""" +
+                            """"cnf":{"jwk":$holderPublicJwkJson},""" +
+                            """"vct":"VerifiableCredential","vc":{""" +
+                            """"@context":["https://www.w3.org/2018/credentials/v1"],""" +
+                            """"type":["VerifiableCredential"],""" +
+                            """"credentialSubject":{"id":"${nonDidHolder.value}","_sd":["$digest"]}}}"""
+                    ).toByteArray(Charsets.UTF_8),
+                )
+            val issuerSig =
+                (rig.kms.sign(KeyId(issuerKeyId), "$issuerHeader.$issuerPayload".toByteArray(Charsets.UTF_8)) as SignResult.Success).signature
+            val issuerJwt = "$issuerHeader.$issuerPayload.${b64.encodeToString(issuerSig)}"
+            val withoutKb = "$issuerJwt~$discB64~"
+            val sdHash = b64.encodeToString(MessageDigest.getInstance("SHA-256").digest(withoutKb.toByteArray(Charsets.UTF_8)))
+
+            val kbHeader =
+                com.nimbusds.jose.JWSHeader
+                    .Builder(com.nimbusds.jose.JWSAlgorithm.ES256)
+                    .type(com.nimbusds.jose.JOSEObjectType("kb+jwt"))
+                    .build()
+            val kbClaims =
+                com.nimbusds.jwt.JWTClaimsSet
+                    .Builder()
+                    .issueTime(java.util.Date.from(java.time.Instant.now()))
+                    .audience("verifier.example.com")
+                    .claim("nonce", "nonce-123")
+                    .claim("sd_hash", sdHash)
+                    .build()
+            val validKbJwt = SignedJWT(kbHeader, kbClaims).apply { sign(com.nimbusds.jose.crypto.ECDSASigner(holderEcJwk)) }
+
+            val credential =
+                VerifiableCredential(
+                    id = CredentialId("urn:uuid:${UUID.randomUUID()}"),
+                    type = listOf(CredentialType.fromString("VerifiableCredential")),
+                    issuer = Issuer.IriIssuer(Iri(rig.issuerDocument.id.value)),
+                    issuanceDate = Clock.System.now(),
+                    credentialSubject = CredentialSubject(id = nonDidHolder, claims = claims),
+                    proof = CredentialProof.SdJwtVcProof(sdJwtVc = withoutKb + validKbJwt.serialize(), disclosures = listOf(discB64)),
+                )
+            val presentation =
+                org.trustweave.credential.model.vc.VerifiablePresentation(
+                    type = listOf(CredentialType.fromString("VerifiablePresentation")),
+                    holder = nonDidHolder,
+                    verifiableCredential = listOf(credential),
+                    proof = credential.proof,
+                    challenge = "nonce-123",
+                    domain = "verifier.example.com",
+                )
+
+            val result = rig.service.verifyPresentation(presentation, null, defaultKbOptions())
+            assertValid(result, "cnf.jwk-bound SD-JWT presentation with non-DID holder must verify cleanly")
+        }
+
+    // --- fail closed on missing signer in SdJwtProofEngine.buildKbJwt -------------------------
+
+    @Test
+    fun `createPresentation fails closed when challenge is requested without a configured signer`() =
+        runBlocking<Unit> {
+            val rig = TestRig()
+            val credential = rig.issue()
+
+            val signerlessEngine =
+                SdJwtProofEngine(
+                    ProofEngineConfig(properties = mapOf("didResolver" to rig.didResolver)),
+                )
+            val ex =
+                kotlin.test.assertFailsWith<IllegalStateException> {
+                    signerlessEngine.createPresentation(
+                        credentials = listOf(credential),
+                        request =
+                            PresentationRequest(
+                                proofOptions =
+                                    proofOptions {
+                                        challenge = "nonce-require-kb"
+                                        domain = "verifier.example.com"
+                                    },
+                            ),
+                    )
+                }
+            assertTrue(
+                ex.message?.contains("KB-JWT", ignoreCase = true) == true,
+                "Expected IllegalStateException explaining missing signer for KB-JWT, got: ${ex.message}",
+            )
+        }
+
+    @Test
+    fun `issuing SD-JWT with private key fields in holderJwk fails closed`() =
+        runBlocking<Unit> {
+            val rig = TestRig()
+            val engine =
+                SdJwtProofEngine(
+                    ProofEngineConfig(
+                        properties =
+                            mapOf(
+                                "kms" to rig.kms,
+                                "didResolver" to rig.didResolver,
+                            ),
+                    ),
+                )
+            val issuerVm = rig.issuerDocument.verificationMethod.first()
+            val ex =
+                kotlin.test.assertFailsWith<IllegalArgumentException> {
+                    engine.issue(
+                        org.trustweave.credential.requests.IssuanceRequest(
+                            format = org.trustweave.credential.format.ProofSuiteId.SD_JWT_VC,
+                            issuer = Issuer.IriIssuer(Iri(rig.issuerDocument.id.value)),
+                            issuerKeyId = issuerVm.id,
+                            type = listOf(CredentialType.VerifiableCredential),
+                            credentialSubject =
+                                CredentialSubject(
+                                    id = Iri(rig.holderDocument.id.value),
+                                    claims = mapOf("role" to JsonPrimitive("auditor")),
+                                ),
+                            proofOptions =
+                                org.trustweave.credential.proof.ProofOptions(
+                                    additionalOptions =
+                                        mapOf(
+                                            "holderJwk" to
+                                                mapOf(
+                                                    "kty" to "OKP",
+                                                    "crv" to "Ed25519",
+                                                    "x" to "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                                                    "d" to "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+                                                ),
+                                        ),
+                                ),
+                        ),
+                    )
+                }
+            assertTrue(
+                ex.message?.contains("private key", ignoreCase = true) == true,
+                "Expected rejection mentioning private key parameter, got: ${ex.message}",
+            )
+        }
+
+    @Test
+    fun `direct SdJwtProofEngine verify fails closed when statusChecker is missing for status-bearing credential`() =
+        runBlocking<Unit> {
+            val rig = TestRig()
+            val engine =
+                SdJwtProofEngine(
+                    ProofEngineConfig(
+                        properties =
+                            mapOf(
+                                "kms" to rig.kms,
+                                "didResolver" to rig.didResolver,
+                            ),
+                    ),
+                )
+            val issuerVm = rig.issuerDocument.verificationMethod.first()
+            val issued =
+                engine.issue(
+                    org.trustweave.credential.requests.IssuanceRequest(
+                        format = org.trustweave.credential.format.ProofSuiteId.SD_JWT_VC,
+                        issuer = Issuer.IriIssuer(Iri(rig.issuerDocument.id.value)),
+                        issuerKeyId = issuerVm.id,
+                        type = listOf(CredentialType.VerifiableCredential),
+                        credentialSubject =
+                            CredentialSubject(
+                                id = Iri(rig.holderDocument.id.value),
+                                claims = mapOf("role" to JsonPrimitive("auditor")),
+                            ),
+                        credentialStatus =
+                            org.trustweave.credential.model.vc.CredentialStatus(
+                                id = org.trustweave.credential.identifiers.StatusListId("https://status.example/list#3"),
+                                type = "BitstringStatusListEntry",
+                            ),
+                    ),
+                )
+            val result =
+                engine.verify(
+                    issued,
+                    org.trustweave.credential.requests.VerificationOptions(
+                        checkRevocation = true,
+                        revocationFailurePolicy = org.trustweave.credential.requests.RevocationFailurePolicy.FAIL_CLOSED,
+                    ),
+                )
+            kotlin.test.assertIs<org.trustweave.credential.results.VerificationResult.Invalid.RevocationCheckFailed>(result)
+        }
 }

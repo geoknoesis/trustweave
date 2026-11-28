@@ -101,4 +101,10 @@ class SsrfGuardedClientLiteralTest {
         assertEquals(200, get(client, "http://front.test:${front.address.port}/"))
         assertEquals(1, hits.get())
     }
+
+    @Test
+    fun `ssrfGuardedOkHttpClient disables HTTPS to HTTP downgrade redirects`() {
+        val client = ssrfGuardedOkHttpClient()
+        assertEquals(false, client.followSslRedirects)
+    }
 }

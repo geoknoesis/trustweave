@@ -259,7 +259,7 @@ class SiopV2RequestObjectSecurityTest {
         keyPair.public.encoded.let { it.copyOfRange(it.size - 32, it.size) }
 
     private fun authorizationUrl(clientId: String = clientDid.value): String {
-        val requestUri = "${mockWebServer.url("/request")}"
+        val requestUri = "http://127.0.0.1:${mockWebServer.port}/request"
         return "siopv2://authorize?client_id=$clientId&request_uri=$requestUri"
     }
 
@@ -271,7 +271,7 @@ class SiopV2RequestObjectSecurityTest {
         put("response_type", "vp_token")
         put("client_id", "https://verifier.example")
         put("client_id_scheme", "pre-registered")
-        put("response_uri", "${mockWebServer.url("/response")}")
+        put("response_uri", "http://127.0.0.1:${mockWebServer.port}/response")
         put("nonce", "json-nonce")
     }.toString()
 
@@ -287,7 +287,7 @@ class SiopV2RequestObjectSecurityTest {
             put("client_id_scheme", "did")
             put("nonce", "jwt-nonce")
             put("state", "jwt-state")
-            put("response_uri", "${mockWebServer.url("/response")}")
+            put("response_uri", "http://127.0.0.1:${mockWebServer.port}/response")
         }
         return signCompactJwt(header, payload, keyPair)
     }

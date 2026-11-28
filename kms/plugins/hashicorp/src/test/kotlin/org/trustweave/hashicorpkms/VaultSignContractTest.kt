@@ -150,4 +150,58 @@ class VaultSignContractTest {
             }
             assertTrue(requests.isEmpty(), "no request may be sent: $requests")
         }
+
+    @Test
+    fun `key metadata cache avoids redundant key reads on repeated sign calls`() =
+        runBlocking<Unit> {
+            keyType = "ecdsa-p256"
+            assertIs<SignResult.Success>(kms.sign(KeyId("k1"), "a".toByteArray(), Algorithm.P256))
+            assertIs<SignResult.Success>(kms.sign(KeyId("k1"), "b".toByteArray(), Algorithm.P256))
+            val getCount = requests.count { it.first == "GET" && it.second == "/v1/transit/keys/k1" }
+            assertEquals(1, getCount, "Expected key metadata to be cached after first sign: $requests")
+        }
+
+    @Test
+    fun `AppRole authentication re-authenticates and retries once on HTTP 401`() =
+        runBlocking<Unit> {
+            var logins = 0
+            val sig = Base64.getEncoder().encodeToString(ByteArray(64))
+            val appRoleServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+            appRoleServer.createContext("/") { exchange ->
+                exchange.requestBody.readAllBytes()
+                val path = exchange.requestURI.path
+                val tokenHeader = exchange.requestHeaders.getFirst("X-Vault-Token")
+                val (status, out) =
+                    when {
+                        path == "/v1/auth/approle/login" -> {
+                            logins++
+                            val tok = if (logins == 1) "stale-tok" else "fresh-tok"
+                            200 to """{"renewable":false,"auth":{"client_token":"$tok","lease_duration":3600,"renewable":true,"policies":["default"]}}"""
+                        }
+                        tokenHeader == "stale-tok" -> 403 to """{"errors":["permission denied"]}"""
+                        path == "/v1/transit/keys/k1" -> 200 to """{"data":{"type":"ed25519"}}"""
+                        path == "/v1/transit/sign/k1" -> 200 to """{"data":{"signature":"vault:v1:$sig"}}"""
+                        else -> 404 to """{"errors":[]}"""
+                    }
+                val bytes = out.toByteArray()
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(status, bytes.size.toLong())
+                exchange.responseBody.use { it.write(bytes) }
+            }
+            appRoleServer.start()
+            try {
+                val appRoleKms =
+                    VaultKeyManagementService(
+                        VaultKmsConfig(
+                            address = "http://127.0.0.1:${appRoleServer.address.port}",
+                            roleId = "role-1",
+                            secretId = "secret-1",
+                        ),
+                    )
+                assertIs<SignResult.Success>(appRoleKms.sign(KeyId("k1"), "msg".toByteArray(), Algorithm.Ed25519))
+                assertEquals(2, logins, "Expected initial AppRole login plus one reactive re-authentication")
+            } finally {
+                appRoleServer.stop(0)
+            }
+        }
 }

@@ -144,6 +144,13 @@ class TokenStatusListManager(
 
     private fun initializeSchema() {
         dataSource.connection.use { conn ->
+            val dbProduct = runCatching { conn.metaData?.databaseProductName.orEmpty() }.getOrDefault("")
+            val binaryColumnType =
+                if (dbProduct.contains("PostgreSQL", ignoreCase = true) || dbProduct.contains("H2", ignoreCase = true)) {
+                    "BYTEA"
+                } else {
+                    "BLOB"
+                }
             conn.autoCommit = false
             try {
                 conn
@@ -155,14 +162,14 @@ class TokenStatusListManager(
                             purpose VARCHAR(50) NOT NULL,
                             size INT NOT NULL,
                             bits_per_entry INT NOT NULL DEFAULT 1,
-                            status_array BYTEA NOT NULL,
+                            status_array $binaryColumnType NOT NULL,
                             status_list_token TEXT,
                             status_list_uri VARCHAR(500),
                             created_at TIMESTAMP NOT NULL,
                             updated_at TIMESTAMP NOT NULL
                         )
                         """.trimIndent(),
-                    ).execute()
+                    ).use { it.execute() }
 
                 conn
                     .prepareStatement(
@@ -174,7 +181,7 @@ class TokenStatusListManager(
                             PRIMARY KEY (credential_id, status_list_id)
                         )
                         """.trimIndent(),
-                    ).execute()
+                    ).use { it.execute() }
 
                 conn
                     .prepareStatement(
@@ -184,15 +191,17 @@ class TokenStatusListManager(
                             next_index INT NOT NULL DEFAULT 0
                         )
                         """.trimIndent(),
-                    ).execute()
+                    ).use { it.execute() }
 
                 conn.commit()
             } catch (e: Exception) {
-                conn.rollback()
+                runCatching { conn.rollback() }
                 throw TrustWeaveException.InvalidState(
                     message = "Failed to initialise token status list schema: ${e.message}",
                     cause = e,
                 )
+            } finally {
+                runCatching { conn.autoCommit = true }
             }
         }
     }
@@ -251,35 +260,39 @@ class TokenStatusListManager(
                                  status_list_uri, created_at, updated_at)
                             VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
                             """.trimIndent(),
-                        ).apply {
-                            setString(1, id)
-                            setString(2, issuerDid)
-                            setString(3, purpose.name)
-                            setInt(4, size)
-                            setInt(5, bitsPerEntry)
-                            setBytes(6, statusArray)
-                            setString(7, statusListUri)
-                            setTimestamp(8, Timestamp(now.toEpochMilliseconds()))
-                            setTimestamp(9, Timestamp(now.toEpochMilliseconds()))
-                        }.executeUpdate()
+                        ).use { stmt ->
+                            stmt.setString(1, id)
+                            stmt.setString(2, issuerDid)
+                            stmt.setString(3, purpose.name)
+                            stmt.setInt(4, size)
+                            stmt.setInt(5, bitsPerEntry)
+                            stmt.setBytes(6, statusArray)
+                            stmt.setString(7, statusListUri)
+                            stmt.setTimestamp(8, Timestamp(now.toEpochMilliseconds()))
+                            stmt.setTimestamp(9, Timestamp(now.toEpochMilliseconds()))
+                            stmt.executeUpdate()
+                        }
 
                     conn
                         .prepareStatement(
                             "INSERT INTO token_next_index (status_list_id, next_index) VALUES (?, 0)",
-                        ).apply {
-                            setString(1, id)
-                        }.executeUpdate()
+                        ).use { stmt ->
+                            stmt.setString(1, id)
+                            stmt.executeUpdate()
+                        }
 
                     conn.commit()
                 } catch (e: CancellationException) {
-                    conn.rollback()
+                    runCatching { conn.rollback() }
                     throw e
                 } catch (e: Exception) {
-                    conn.rollback()
+                    runCatching { conn.rollback() }
                     throw TrustWeaveException.InvalidState(
                         message = "Failed to create token status list: ${e.message}",
                         cause = e,
                     )
+                } finally {
+                    runCatching { conn.autoCommit = true }
                 }
             }
 
@@ -401,12 +414,12 @@ class TokenStatusListManager(
                 conn
                     .prepareStatement(
                         "SELECT entry_index FROM token_credential_indices WHERE credential_id = ? AND status_list_id = ?",
-                    ).apply {
-                        setString(1, credentialId)
-                        setString(2, statusListId.toString())
-                    }.executeQuery()
-                    .let { rs ->
-                        if (rs.next()) rs.getInt("entry_index") else null
+                    ).use { stmt ->
+                        stmt.setString(1, credentialId)
+                        stmt.setString(2, statusListId.toString())
+                        stmt.executeQuery().use { rs ->
+                            if (rs.next()) rs.getInt("entry_index") else null
+                        }
                     }
             }
         }
@@ -428,7 +441,7 @@ class TokenStatusListManager(
                     // Idempotent: return existing index if already assigned
                     val existing = findIndex(credentialId, sid, conn)
                     if (existing != null) {
-                        conn.rollback()
+                        runCatching { conn.rollback() }
                         return@withContext existing
                     }
 
@@ -450,20 +463,23 @@ class TokenStatusListManager(
                     conn
                         .prepareStatement(
                             "INSERT INTO token_credential_indices (credential_id, status_list_id, entry_index) VALUES (?, ?, ?)",
-                        ).apply {
-                            setString(1, credentialId)
-                            setString(2, sid)
-                            setInt(3, assignedIndex)
-                        }.executeUpdate()
+                        ).use { stmt ->
+                            stmt.setString(1, credentialId)
+                            stmt.setString(2, sid)
+                            stmt.setInt(3, assignedIndex)
+                            stmt.executeUpdate()
+                        }
 
                     conn.commit()
                     assignedIndex
                 } catch (cancelled: CancellationException) {
-                    conn.rollback()
+                    runCatching { conn.rollback() }
                     throw cancelled
                 } catch (e: Exception) {
-                    conn.rollback()
+                    runCatching { conn.rollback() }
                     throw e
+                } finally {
+                    runCatching { conn.autoCommit = true }
                 }
             }
         }
@@ -479,7 +495,7 @@ class TokenStatusListManager(
                     // Read the array under the row lock, so a concurrent writer cannot be overwritten.
                     val row = lockRow(statusListId.toString(), conn)
                     if (row == null || parsePurpose(row.purpose) != StatusPurpose.REVOCATION) {
-                        conn.rollback()
+                        runCatching { conn.rollback() }
                         return@withContext credentialIds.associateWith { false }
                     }
                     val arr = row.statusArray.copyOf()
@@ -495,10 +511,10 @@ class TokenStatusListManager(
                     conn.commit()
                     results
                 } catch (e: CancellationException) {
-                    conn.rollback()
+                    runCatching { conn.rollback() }
                     throw e
                 } catch (e: Exception) {
-                    conn.rollback()
+                    runCatching { conn.rollback() }
                     logger.error(
                         "Failed to revoke credentials in token status list {}: {}",
                         statusListId,
@@ -509,6 +525,8 @@ class TokenStatusListManager(
                         message = "Failed to revoke credentials in token status list $statusListId: ${e.message}",
                         cause = e,
                     )
+                } finally {
+                    runCatching { conn.autoCommit = true }
                 }
             }
         }
@@ -548,11 +566,13 @@ class TokenStatusListManager(
                 persistStatusArray(statusListId.toString(), arr, conn)
                 conn.commit()
             } catch (cancelled: CancellationException) {
-                conn.rollback()
+                runCatching { conn.rollback() }
                 throw cancelled
             } catch (e: Exception) {
-                conn.rollback()
+                runCatching { conn.rollback() }
                 throw e
+            } finally {
+                runCatching { conn.autoCommit = true }
             }
         }
         Unit
@@ -567,12 +587,11 @@ class TokenStatusListManager(
                     conn
                         .prepareStatement(
                             "SELECT COUNT(*) AS cnt FROM token_credential_indices WHERE status_list_id = ?",
-                        ).apply {
-                            setString(1, statusListId.toString())
-                        }.executeQuery()
-                        .let { rs ->
-                            rs.next()
-                            rs.getInt("cnt")
+                        ).use { stmt ->
+                            stmt.setString(1, statusListId.toString())
+                            stmt.executeQuery().use { rs ->
+                                if (rs.next()) rs.getInt("cnt") else 0
+                            }
                         }
                 }
 
@@ -624,26 +643,28 @@ class TokenStatusListManager(
                     } else {
                         "SELECT id, issuer_did, purpose, size, created_at, updated_at FROM token_status_lists"
                     }
-                val stmt = conn.prepareStatement(sql)
-                if (issuerDid != null) stmt.setString(1, issuerDid)
+                conn.prepareStatement(sql).use { stmt ->
+                    if (issuerDid != null) stmt.setString(1, issuerDid)
 
-                val rs = stmt.executeQuery()
-                val results = mutableListOf<StatusListMetadata>()
-                while (rs.next()) {
-                    val createdAt = rs.getTimestamp("created_at")?.toKotlinInstant() ?: Clock.System.now()
-                    val updatedAt = rs.getTimestamp("updated_at")?.toKotlinInstant() ?: Clock.System.now()
-                    results.add(
-                        StatusListMetadata(
-                            id = StatusListId(rs.getString("id")),
-                            issuerDid = rs.getString("issuer_did"),
-                            purpose = parsePurpose(rs.getString("purpose")),
-                            size = rs.getInt("size"),
-                            createdAt = createdAt,
-                            lastUpdated = updatedAt,
-                        ),
-                    )
+                    stmt.executeQuery().use { rs ->
+                        val results = mutableListOf<StatusListMetadata>()
+                        while (rs.next()) {
+                            val createdAt = rs.getTimestamp("created_at")?.toKotlinInstant() ?: Clock.System.now()
+                            val updatedAt = rs.getTimestamp("updated_at")?.toKotlinInstant() ?: Clock.System.now()
+                            results.add(
+                                StatusListMetadata(
+                                    id = StatusListId(rs.getString("id")),
+                                    issuerDid = rs.getString("issuer_did"),
+                                    purpose = parsePurpose(rs.getString("purpose")),
+                                    size = rs.getInt("size"),
+                                    createdAt = createdAt,
+                                    lastUpdated = updatedAt,
+                                ),
+                            )
+                        }
+                        results
+                    }
                 }
-                results
             }
         }
 
@@ -656,28 +677,36 @@ class TokenStatusListManager(
                     conn
                         .prepareStatement(
                             "DELETE FROM token_credential_indices WHERE status_list_id = ?",
-                        ).apply { setString(1, id) }
-                        .executeUpdate()
+                        ).use { stmt ->
+                            stmt.setString(1, id)
+                            stmt.executeUpdate()
+                        }
                     conn
                         .prepareStatement(
                             "DELETE FROM token_next_index WHERE status_list_id = ?",
-                        ).apply { setString(1, id) }
-                        .executeUpdate()
+                        ).use { stmt ->
+                            stmt.setString(1, id)
+                            stmt.executeUpdate()
+                        }
                     val deleted =
                         conn
                             .prepareStatement(
                                 "DELETE FROM token_status_lists WHERE id = ?",
-                            ).apply { setString(1, id) }
-                            .executeUpdate() > 0
+                            ).use { stmt ->
+                                stmt.setString(1, id)
+                                stmt.executeUpdate() > 0
+                            }
                     conn.commit()
                     deleted
                 } catch (cancelled: CancellationException) {
-                    conn.rollback()
+                    runCatching { conn.rollback() }
                     throw cancelled
                 } catch (e: Exception) {
                     // false means "no such list"; a database failure must not read as that.
-                    conn.rollback()
+                    runCatching { conn.rollback() }
                     throw e
+                } finally {
+                    runCatching { conn.autoCommit = true }
                 }
             }
         }
@@ -699,19 +728,22 @@ class TokenStatusListManager(
                 conn
                     .prepareStatement(
                         "UPDATE token_status_lists SET status_array = ?, size = ?, updated_at = ? WHERE id = ?",
-                    ).apply {
-                        setBytes(1, newArray)
-                        setInt(2, newSize)
-                        setTimestamp(3, Timestamp(Clock.System.now().toEpochMilliseconds()))
-                        setString(4, statusListId.toString())
-                    }.executeUpdate()
+                    ).use { stmt ->
+                        stmt.setBytes(1, newArray)
+                        stmt.setInt(2, newSize)
+                        stmt.setTimestamp(3, Timestamp(Clock.System.now().toEpochMilliseconds()))
+                        stmt.setString(4, statusListId.toString())
+                        stmt.executeUpdate()
+                    }
                 conn.commit()
             } catch (cancelled: CancellationException) {
-                conn.rollback()
+                runCatching { conn.rollback() }
                 throw cancelled
             } catch (e: Exception) {
-                conn.rollback()
+                runCatching { conn.rollback() }
                 throw e
+            } finally {
+                runCatching { conn.autoCommit = true }
             }
         }
         Unit
@@ -839,11 +871,12 @@ class TokenStatusListManager(
                 conn
                     .prepareStatement(
                         "UPDATE token_status_lists SET status_list_token = ?, updated_at = ? WHERE id = ?",
-                    ).apply {
-                        setString(1, jwt)
-                        setTimestamp(2, Timestamp(Clock.System.now().toEpochMilliseconds()))
-                        setString(3, statusListId.toString())
-                    }.executeUpdate()
+                    ).use { stmt ->
+                        stmt.setString(1, jwt)
+                        stmt.setTimestamp(2, Timestamp(Clock.System.now().toEpochMilliseconds()))
+                        stmt.setString(3, statusListId.toString())
+                        stmt.executeUpdate()
+                    }
             }
 
             TokenStatusListToken(
@@ -870,7 +903,7 @@ class TokenStatusListManager(
                 // concurrent updates to one list cannot overwrite each other's bit.
                 val row =
                     lockRow(statusListId, conn) ?: run {
-                        conn.rollback()
+                        runCatching { conn.rollback() }
                         return@use false
                     }
                 val purpose = parsePurpose(row.purpose)
@@ -880,7 +913,7 @@ class TokenStatusListManager(
                     if ((revoked != null && purpose != StatusPurpose.REVOCATION) ||
                         (suspended != null && purpose != StatusPurpose.SUSPENSION)
                     ) {
-                        conn.rollback()
+                        runCatching { conn.rollback() }
                         return@use false
                     }
                 }
@@ -900,10 +933,10 @@ class TokenStatusListManager(
                 conn.commit()
                 true
             } catch (e: CancellationException) {
-                conn.rollback()
+                runCatching { conn.rollback() }
                 throw e
             } catch (e: Exception) {
-                conn.rollback()
+                runCatching { conn.rollback() }
                 logger.error(
                     "Failed to update status entry for credential {} in token status list {}: {}",
                     credentialId,
@@ -917,6 +950,8 @@ class TokenStatusListManager(
                             "in token status list $statusListId: ${e.message}",
                     cause = e,
                 )
+            } finally {
+                runCatching { conn.autoCommit = true }
             }
         }
 
@@ -961,11 +996,12 @@ class TokenStatusListManager(
         conn
             .prepareStatement(
                 "INSERT INTO token_credential_indices (credential_id, status_list_id, entry_index) VALUES (?, ?, ?)",
-            ).apply {
-                setString(1, credentialId)
-                setString(2, statusListId)
-                setInt(3, next)
-            }.executeUpdate()
+            ).use { stmt ->
+                stmt.setString(1, credentialId)
+                stmt.setString(2, statusListId)
+                stmt.setInt(3, next)
+                stmt.executeUpdate()
+            }
         return next
     }
 
@@ -979,15 +1015,16 @@ class TokenStatusListManager(
         capacity: Int,
         conn: Connection,
     ): Int {
-        val rs =
+        var next =
             conn
                 .prepareStatement(
                     "SELECT next_index FROM token_next_index WHERE status_list_id = ?",
-                ).apply {
-                    setString(1, statusListId)
-                }.executeQuery()
-
-        var next = if (rs.next()) rs.getInt("next_index") else 0
+                ).use { stmt ->
+                    stmt.setString(1, statusListId)
+                    stmt.executeQuery().use { rs ->
+                        if (rs.next()) rs.getInt("next_index") else 0
+                    }
+                }
         while (next < capacity && isIndexTaken(statusListId, next, conn)) next++
         if (next >= capacity) {
             throw TrustWeaveException.InvalidOperation(
@@ -1003,19 +1040,21 @@ class TokenStatusListManager(
             conn
                 .prepareStatement(
                     "UPDATE token_next_index SET next_index = ? WHERE status_list_id = ?",
-                ).apply {
-                    setInt(1, next + 1)
-                    setString(2, statusListId)
-                }.executeUpdate()
+                ).use { stmt ->
+                    stmt.setInt(1, next + 1)
+                    stmt.setString(2, statusListId)
+                    stmt.executeUpdate()
+                }
 
         if (updated == 0) {
             conn
                 .prepareStatement(
                     "INSERT INTO token_next_index (status_list_id, next_index) VALUES (?, ?)",
-                ).apply {
-                    setString(1, statusListId)
-                    setInt(2, next + 1)
-                }.executeUpdate()
+                ).use { stmt ->
+                    stmt.setString(1, statusListId)
+                    stmt.setInt(2, next + 1)
+                    stmt.executeUpdate()
+                }
         }
 
         return next
@@ -1029,11 +1068,12 @@ class TokenStatusListManager(
         conn
             .prepareStatement(
                 "UPDATE token_status_lists SET status_array = ?, updated_at = ? WHERE id = ?",
-            ).apply {
-                setBytes(1, arr)
-                setTimestamp(2, Timestamp(Clock.System.now().toEpochMilliseconds()))
-                setString(3, statusListId)
-            }.executeUpdate()
+            ).use { stmt ->
+                stmt.setBytes(1, arr)
+                stmt.setTimestamp(2, Timestamp(Clock.System.now().toEpochMilliseconds()))
+                stmt.setString(3, statusListId)
+                stmt.executeUpdate()
+            }
     }
 
     // -------------------------------------------------------------------------
@@ -1136,33 +1176,31 @@ class TokenStatusListManager(
         statusListId: String,
         conn: Connection,
         forUpdate: Boolean,
-    ): StatusListRow? {
-        val rs =
-            conn
-                .prepareStatement(
-                    """
-                    SELECT id, issuer_did, purpose, size, bits_per_entry, status_array, status_list_uri,
-                           created_at, updated_at
-                    FROM token_status_lists WHERE id = ?
-                    """.trimIndent() + if (forUpdate) " FOR UPDATE" else "",
-                ).apply {
-                    setString(1, statusListId)
-                }.executeQuery()
-
-        if (!rs.next()) return null
-
-        return StatusListRow(
-            id = rs.getString("id"),
-            issuerDid = rs.getString("issuer_did"),
-            purpose = rs.getString("purpose"),
-            size = rs.getInt("size"),
-            bitsPerEntry = rs.getInt("bits_per_entry"),
-            statusArray = rs.getBytes("status_array") ?: ByteArray(0),
-            statusListUri = rs.getString("status_list_uri"),
-            createdAt = rs.getTimestamp("created_at")?.toKotlinInstant() ?: Clock.System.now(),
-            updatedAt = rs.getTimestamp("updated_at")?.toKotlinInstant() ?: Clock.System.now(),
-        )
-    }
+    ): StatusListRow? =
+        conn
+            .prepareStatement(
+                """
+                SELECT id, issuer_did, purpose, size, bits_per_entry, status_array, status_list_uri,
+                       created_at, updated_at
+                FROM token_status_lists WHERE id = ?
+                """.trimIndent() + if (forUpdate) " FOR UPDATE" else "",
+            ).use { stmt ->
+                stmt.setString(1, statusListId)
+                stmt.executeQuery().use { rs ->
+                    if (!rs.next()) return@use null
+                    StatusListRow(
+                        id = rs.getString("id"),
+                        issuerDid = rs.getString("issuer_did"),
+                        purpose = rs.getString("purpose"),
+                        size = rs.getInt("size"),
+                        bitsPerEntry = rs.getInt("bits_per_entry"),
+                        statusArray = rs.getBytes("status_array") ?: ByteArray(0),
+                        statusListUri = rs.getString("status_list_uri"),
+                        createdAt = rs.getTimestamp("created_at")?.toKotlinInstant() ?: Clock.System.now(),
+                        updatedAt = rs.getTimestamp("updated_at")?.toKotlinInstant() ?: Clock.System.now(),
+                    )
+                }
+            }
 
     // -------------------------------------------------------------------------
     // Utility

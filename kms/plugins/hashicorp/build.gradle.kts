@@ -13,9 +13,6 @@ dependencies {
     implementation(project(":credentials:credential-api"))
     implementation(libs.kotlinx.coroutines.core)
 
-    // Vault Java client
-    implementation(libs.vault.java.driver)
-
     // HTTP client for Vault API
     implementation(libs.okhttp)
 

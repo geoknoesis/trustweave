@@ -48,7 +48,7 @@ internal object JsonLdDocumentBuilder {
      */
     fun resolveContexts(
         request: IssuanceRequest,
-        proofSuiteContext: String,
+        proofSuiteContext: String?,
     ): List<String> {
         val declared =
             (request.proofOptions?.additionalOptions?.get(CONTEXTS_OPTION) as? List<*>)
@@ -61,7 +61,7 @@ internal object JsonLdDocumentBuilder {
         return buildList {
             add(baseContext)
             declared.forEach { context -> if (context !in this) add(context) }
-            if (proofSuiteContext !in this) add(proofSuiteContext)
+            if (proofSuiteContext != null && proofSuiteContext !in this) add(proofSuiteContext)
         }
     }
 

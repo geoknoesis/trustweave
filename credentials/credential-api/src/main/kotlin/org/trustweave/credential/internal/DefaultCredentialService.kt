@@ -175,7 +175,10 @@ internal class DefaultCredentialService(
         // Format-specific verification (the proof) comes first. Revocation checking can fetch a status
         // list over HTTP and trust evaluation can query a registry, both at the direction of the
         // credential, so neither may run for a credential whose proof has not been established.
-        val engineResult = engine.verify(credential, options)
+        // DefaultCredentialService owns the format-agnostic revocation check below (using
+        // revocationManager), so pass checkRevocation=false to the engine to avoid failing closed
+        // on a missing engine-level statusChecker before revocationManager is consulted.
+        val engineResult = engine.verify(credential, options.copy(checkRevocation = false))
         (engineResult as? VerificationResult.Invalid ?: requireSdJwtHolderBinding(credential, options))?.let { return it }
 
         // Revocation check (format-agnostic) with proper warning collection

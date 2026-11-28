@@ -277,7 +277,7 @@ class Oidc4VpRequestObjectDidPinningTest {
                 .claim("client_id_scheme", "redirect_uri")
                 .claim("nonce", "jwt-nonce")
                 .claim("state", "jwt-state")
-                .claim("response_uri", "${mockWebServer.url("/response")}")
+                .claim("response_uri", "http://127.0.0.1:${mockWebServer.port}/response")
                 .claim("response_mode", "direct_post")
                 .build()
         val jwt =
@@ -288,7 +288,7 @@ class Oidc4VpRequestObjectDidPinningTest {
 
         val url =
             "openid4vp://authorize?client_id=https%3A%2F%2Fverifier.example" +
-                "&client_id_scheme=redirect_uri&request_uri=${mockWebServer.url("/request")}"
+                "&client_id_scheme=redirect_uri&request_uri=http://127.0.0.1:${mockWebServer.port}/request"
 
         assertFailsWith<Oidc4VpException> {
             runBlocking { serviceWith(null).parseAuthorizationUrl(url) }
@@ -358,7 +358,7 @@ class Oidc4VpRequestObjectDidPinningTest {
     private fun rawEd25519PublicKey(keyPair: KeyPair): ByteArray = keyPair.public.encoded.let { it.copyOfRange(it.size - 32, it.size) }
 
     private fun didAuthorizationUrl(): String {
-        val requestUri = "${mockWebServer.url("/request")}"
+        val requestUri = "http://127.0.0.1:${mockWebServer.port}/request"
         return "openid4vp://authorize?client_id=${clientDid.value}&client_id_scheme=did&request_uri=$requestUri"
     }
 
@@ -378,7 +378,7 @@ class Oidc4VpRequestObjectDidPinningTest {
             .claim("client_id_scheme", "did")
             .claim("nonce", "jwt-nonce")
             .claim("state", "jwt-state")
-            .claim("response_uri", "${mockWebServer.url("/response")}")
+            .claim("response_uri", "http://127.0.0.1:${mockWebServer.port}/response")
             .claim("response_mode", "direct_post")
 
     private fun signEcRequestObject(
@@ -424,7 +424,7 @@ class Oidc4VpRequestObjectDidPinningTest {
                 put("client_id_scheme", "did")
                 put("nonce", "jwt-nonce")
                 put("state", "jwt-state")
-                put("response_uri", "${mockWebServer.url("/response")}")
+                put("response_uri", "http://127.0.0.1:${mockWebServer.port}/response")
                 put("response_mode", "direct_post")
             }
         return signCompactJwt(header, payload, keyPair)

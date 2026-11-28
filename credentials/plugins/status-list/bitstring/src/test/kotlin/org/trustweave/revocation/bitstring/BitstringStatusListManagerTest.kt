@@ -13,12 +13,17 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
 import org.trustweave.core.exception.ConfigException
 import org.trustweave.core.exception.TrustWeaveException
+import org.trustweave.core.identifiers.Iri
 import org.trustweave.core.identifiers.KeyId
 import org.trustweave.credential.CredentialServices
 import org.trustweave.credential.format.ProofSuiteId
+import org.trustweave.credential.identifiers.CredentialId
 import org.trustweave.credential.identifiers.StatusListId
+import org.trustweave.credential.model.CredentialType
 import org.trustweave.credential.model.StatusPurpose
 import org.trustweave.credential.model.vc.CredentialProof
+import org.trustweave.credential.model.vc.CredentialStatus
+import org.trustweave.credential.model.vc.CredentialSubject
 import org.trustweave.credential.model.vc.Issuer
 import org.trustweave.credential.model.vc.VerifiableCredential
 import org.trustweave.credential.requests.IssuanceRequest
@@ -47,6 +52,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlin.time.Clock
 
 class BitstringStatusListManagerTest {
     private lateinit var dataSource: DataSource
@@ -1552,4 +1558,86 @@ class BitstringStatusListManagerTest {
             )
         }
     }
+
+    @Test
+    fun `checkRevocationStatus rejects local single-bit list when statusPurpose mismatches`() =
+        runBlocking<Unit> {
+            val statusListId =
+                manager.createStatusList(
+                    issuerDid = issuerDid,
+                    purpose = StatusPurpose.REVOCATION,
+                )
+            val credential =
+                VerifiableCredential(
+                    id = CredentialId("urn:uuid:purpose-mismatch-1"),
+                    type = listOf(CredentialType.VerifiableCredential),
+                    issuer = Issuer.from(issuerDid),
+                    issuanceDate = Clock.System.now(),
+                    credentialSubject = CredentialSubject(id = Iri("did:example:subject")),
+                    credentialStatus =
+                        CredentialStatus(
+                            id = statusListId,
+                            type = "BitstringStatusListEntry",
+                            statusPurpose = StatusPurpose.SUSPENSION,
+                            statusListIndex = "0",
+                            statusListCredential = statusListId,
+                        ),
+                )
+            val ex =
+                assertFailsWith<TrustWeaveException.InvalidState> {
+                    manager.checkRevocationStatus(credential)
+                }
+            assertEquals("STATUS_PURPOSE_MISMATCH", ex.code)
+        }
+
+    @Test
+    fun `parsePurpose fails closed with STATUS_LIST_MALFORMED on unknown stored purpose`() =
+        runBlocking<Unit> {
+            val statusListId =
+                manager.createStatusList(
+                    issuerDid = issuerDid,
+                    purpose = StatusPurpose.REVOCATION,
+                )
+            dataSource.connection.use { conn ->
+                conn.prepareStatement("UPDATE bitstring_status_lists SET purpose = ? WHERE id = ?").use { stmt ->
+                    stmt.setString(1, "UNKNOWN_PURPOSE")
+                    stmt.setString(2, statusListId.toString())
+                    stmt.executeUpdate()
+                }
+            }
+            val ex =
+                assertFailsWith<TrustWeaveException.InvalidState> {
+                    manager.checkStatusByIndex(statusListId, 0)
+                }
+            assertEquals("STATUS_LIST_MALFORMED", ex.code)
+        }
+
+    @Test
+    fun `decodeBitSet rejects oversized GZIP payload with STATUS_LIST_TOO_LARGE`() =
+        runBlocking<Unit> {
+            val statusListId =
+                manager.createStatusList(
+                    issuerDid = issuerDid,
+                    purpose = StatusPurpose.REVOCATION,
+                )
+            val oversizedBytes = ByteArray(RemoteStatusListResolver.DEFAULT_MAX_DECODED_BYTES + 1024)
+            val gzipped =
+                java.io.ByteArrayOutputStream().use { baos ->
+                    java.util.zip.GZIPOutputStream(baos).use { it.write(oversizedBytes) }
+                    baos.toByteArray()
+                }
+            val bombEncoded = "u" + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(gzipped)
+            dataSource.connection.use { conn ->
+                conn.prepareStatement("UPDATE bitstring_status_lists SET encoded_list = ? WHERE id = ?").use { stmt ->
+                    stmt.setString(1, bombEncoded)
+                    stmt.setString(2, statusListId.toString())
+                    stmt.executeUpdate()
+                }
+            }
+            val ex =
+                assertFailsWith<TrustWeaveException.InvalidState> {
+                    manager.checkStatusByIndex(statusListId, 0)
+                }
+            assertEquals("STATUS_LIST_TOO_LARGE", ex.code)
+        }
 }

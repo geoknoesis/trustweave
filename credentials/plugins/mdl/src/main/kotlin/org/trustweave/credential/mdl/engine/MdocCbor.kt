@@ -2,6 +2,7 @@ package org.trustweave.credential.mdl.engine
 
 import com.upokecenter.cbor.CBORObject
 import com.upokecenter.cbor.CBORType
+import org.trustweave.credential.identifiers.StatusListId
 import org.trustweave.credential.mdl.MdocException
 import org.trustweave.credential.mdl.model.DeviceAuth
 import org.trustweave.credential.mdl.model.DeviceKeyInfo
@@ -11,6 +12,8 @@ import org.trustweave.credential.mdl.model.IssuerSignedItem
 import org.trustweave.credential.mdl.model.MobileDocument
 import org.trustweave.credential.mdl.model.MobileSecurityObject
 import org.trustweave.credential.mdl.model.ValidityInfo
+import org.trustweave.credential.model.StatusPurpose
+import org.trustweave.credential.model.vc.CredentialStatus
 import java.security.MessageDigest
 import java.security.SecureRandom
 import kotlin.time.Instant
@@ -53,7 +56,14 @@ internal object MdocCbor {
             )
         }
 
-    /** Compute SHA-256 digest of an encoded IssuerSignedItem. */
+    /**
+     * Encode a single [IssuerSignedItem] as Tag-24 wrapped `IssuerSignedItemBytes`
+     * (`#6.24(bstr .cbor IssuerSignedItem)`) per ISO 18013-5 §8.3.2.1.2.2 for digest computation.
+     */
+    fun encodeIssuerSignedItemBytes(item: IssuerSignedItem): ByteArray =
+        CBORObject.FromObjectAndTag(encodeIssuerSignedItem(item), TAG_ENCODED_CBOR).EncodeToBytes()
+
+    /** Compute SHA-256 digest of an encoded IssuerSignedItemBytes. */
     fun digestItem(
         itemBytes: ByteArray,
         algorithm: String = "SHA-256",
@@ -71,7 +81,10 @@ internal object MdocCbor {
     // ---------------------------------------------------------------------------
 
     /** Encode an [MobileSecurityObject] to CBOR bytes (the payload of COSE_Sign1). */
-    fun encodeMso(mso: MobileSecurityObject): ByteArray {
+    fun encodeMso(
+        mso: MobileSecurityObject,
+        credentialStatus: CredentialStatus? = null,
+    ): ByteArray {
         val map = CBORObject.NewOrderedMap()
         map["version"] = CBORObject.FromObject(mso.version)
         map["digestAlgorithm"] = CBORObject.FromObject(mso.digestAlgorithm)
@@ -107,13 +120,151 @@ internal object MdocCbor {
         mso.validityInfo.expectedUpdate?.let { vi["expectedUpdate"] = encodeInstant(it) }
         map["validityInfo"] = vi
 
-        return map.EncodeToBytes()
+        // Signed revocation status inside the MSO (draft-ietf-oauth-status-list §6.3 + W3C metadata)
+        credentialStatus?.let { status ->
+            val statusMap = CBORObject.NewOrderedMap()
+            val idxLong =
+                status.statusListIndex?.toLongOrNull()
+                    ?: status.id.value
+                        .substringAfter("#", "")
+                        .toLongOrNull()
+            val listUri =
+                status.statusListCredential?.value
+                    ?: status.id.value.substringBefore("#")
+            if (idxLong != null && idxLong >= 0L && listUri.isNotBlank()) {
+                val statusListMap = CBORObject.NewOrderedMap()
+                statusListMap["idx"] = CBORObject.FromObject(idxLong)
+                statusListMap["uri"] = CBORObject.FromObject(listUri)
+                statusMap["status_list"] = statusListMap
+            }
+            val vcStatusMap = CBORObject.NewOrderedMap()
+            vcStatusMap["id"] = CBORObject.FromObject(status.id.value)
+            vcStatusMap["type"] = CBORObject.FromObject(status.type)
+            vcStatusMap["statusPurpose"] = CBORObject.FromObject(status.statusPurpose.name.lowercase())
+            status.statusListIndex?.let { vcStatusMap["statusListIndex"] = CBORObject.FromObject(it) }
+            status.statusListCredential?.let { vcStatusMap["statusListCredential"] = CBORObject.FromObject(it.value) }
+            statusMap["vc_status"] = vcStatusMap
+            map["status"] = statusMap
+        }
+
+        // ISO 18013-5 §9.1.2.4: MobileSecurityObjectBytes = #6.24(bstr .cbor MobileSecurityObject)
+        return CBORObject.FromObjectAndTag(map.EncodeToBytes(), TAG_ENCODED_CBOR).EncodeToBytes()
     }
 
-    /** Decode an [MobileSecurityObject] from CBOR bytes. */
+    /**
+     * Extracts the issuer-signed `status` entry from CBOR-encoded MSO bytes (Tag-24 wrapped or raw).
+     *
+     * Supports standard IETF OAuth Token Status List (`status.status_list = { idx, uri }`) as well
+     * as TrustWeave's `status.vc_status` metadata. Fails closed with [MdocException] when a `status`
+     * entry is present in the signed MSO but malformed, contradictory, or uses an unsupported
+     * mechanism.
+     */
+    fun decodeMsoStatus(bytes: ByteArray): CredentialStatus? =
+        decoding("MobileSecurityObject.status") {
+            val decoded = CBORObject.DecodeFromBytes(bytes)
+            val map =
+                if (decoded.HasMostOuterTag(TAG_ENCODED_CBOR)) {
+                    CBORObject.DecodeFromBytes(decoded.GetByteString())
+                } else {
+                    decoded
+                }
+            if (map.type != CBORType.Map || !map.ContainsKey("status")) {
+                return@decoding null
+            }
+            val statusObj = map["status"]
+            if (statusObj.type != CBORType.Map) {
+                throw MdocException("MALFORMED_MSO_STATUS", "MSO 'status' entry must be a CBOR map")
+            }
+
+            val hasStatusList = statusObj.ContainsKey("status_list")
+            val hasVcStatus = statusObj.ContainsKey("vc_status")
+            if (!hasStatusList && !hasVcStatus) {
+                throw MdocException(
+                    "UNSUPPORTED_MSO_STATUS",
+                    "Signed MSO carries a 'status' entry with no supported status mechanism (expected 'status_list')",
+                )
+            }
+
+            var statusListIdx: Long? = null
+            var statusListUri: String? = null
+            if (hasStatusList) {
+                val sl = statusObj["status_list"]
+                if (sl.type != CBORType.Map) {
+                    throw MdocException("MALFORMED_MSO_STATUS", "MSO 'status.status_list' must be a CBOR map")
+                }
+                val idxObj = required(sl, "idx")
+                if (idxObj.type != CBORType.Integer) {
+                    throw MdocException("MALFORMED_MSO_STATUS", "MSO 'status.status_list.idx' must be an integer")
+                }
+                val idx = idxObj.AsInt64Value()
+                if (idx < 0L) {
+                    throw MdocException("MALFORMED_MSO_STATUS", "MSO 'status.status_list.idx' must be non-negative")
+                }
+                val uriObj = required(sl, "uri")
+                if (uriObj.type != CBORType.TextString || uriObj.AsString().isBlank()) {
+                    throw MdocException("MALFORMED_MSO_STATUS", "MSO 'status.status_list.uri' must be a non-blank string")
+                }
+                statusListIdx = idx
+                statusListUri = uriObj.AsString()
+            }
+
+            if (hasVcStatus) {
+                val vc = statusObj["vc_status"]
+                if (vc.type != CBORType.Map) {
+                    throw MdocException("MALFORMED_MSO_STATUS", "MSO 'status.vc_status' must be a CBOR map")
+                }
+                val id = required(vc, "id").AsString().takeIf { it.isNotBlank() }
+                    ?: throw MdocException("MALFORMED_MSO_STATUS", "MSO 'status.vc_status.id' must be non-blank")
+                val type = required(vc, "type").AsString().takeIf { it.isNotBlank() }
+                    ?: throw MdocException("MALFORMED_MSO_STATUS", "MSO 'status.vc_status.type' must be non-blank")
+                val purposeName = vc["statusPurpose"]?.AsString()
+                val purpose =
+                    purposeName?.let { name ->
+                        StatusPurpose.entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
+                            ?: throw MdocException("MALFORMED_MSO_STATUS", "Unknown MSO statusPurpose '$name'")
+                    } ?: StatusPurpose.REVOCATION
+                val vcIdx = vc["statusListIndex"]?.AsString()
+                val vcListCred = vc["statusListCredential"]?.AsString()
+
+                // If both status_list and vc_status are present, verify they agree.
+                if (statusListIdx != null && vcIdx != null && vcIdx != statusListIdx.toString()) {
+                    throw MdocException("MALFORMED_MSO_STATUS", "MSO status_list.idx contradicts vc_status.statusListIndex")
+                }
+                if (statusListUri != null && vcListCred != null && vcListCred != statusListUri) {
+                    throw MdocException("MALFORMED_MSO_STATUS", "MSO status_list.uri contradicts vc_status.statusListCredential")
+                }
+
+                return@decoding CredentialStatus(
+                    id = StatusListId(id),
+                    type = type,
+                    statusPurpose = purpose,
+                    statusListIndex = vcIdx,
+                    statusListCredential = vcListCred?.let { StatusListId(it) },
+                )
+            }
+
+            // Standard IETF OAuth Token Status List MSO status_list only
+            val uri = statusListUri!!
+            val idx = statusListIdx!!
+            CredentialStatus(
+                id = StatusListId("$uri#$idx"),
+                type = "TokenStatusListEntry",
+                statusPurpose = StatusPurpose.REVOCATION,
+                statusListIndex = idx.toString(),
+                statusListCredential = StatusListId(uri),
+            )
+        }
+
+    /** Decode an [MobileSecurityObject] from CBOR bytes (Tag-24 wrapped MSO or legacy raw map). */
     fun decodeMso(bytes: ByteArray): MobileSecurityObject =
         decoding("MobileSecurityObject") {
-            val map = CBORObject.DecodeFromBytes(bytes)
+            val decoded = CBORObject.DecodeFromBytes(bytes)
+            val map =
+                if (decoded.HasMostOuterTag(TAG_ENCODED_CBOR)) {
+                    CBORObject.DecodeFromBytes(decoded.GetByteString())
+                } else {
+                    decoded
+                }
             val vd = required(map, "valueDigests")
             val valueDigests = mutableMapOf<String, Map<Int, ByteArray>>()
             vd.entries.forEach { entry ->
@@ -147,8 +298,24 @@ internal object MdocCbor {
     // MobileDocument encoding
     // ---------------------------------------------------------------------------
 
+    /**
+     * Encode a [MobileDocument] inside an ISO 18013-5 `DeviceResponse` envelope:
+     * `{ version: "1.0", documents: [MobileDocument], status: 0 }`.
+     */
+    fun encodeDeviceResponse(doc: MobileDocument): ByteArray {
+        val response = CBORObject.NewOrderedMap()
+        response["version"] = CBORObject.FromObject("1.0")
+        val docs = CBORObject.NewArray()
+        docs.Add(encodeMobileDocumentObject(doc))
+        response["documents"] = docs
+        response["status"] = CBORObject.FromObject(0)
+        return response.EncodeToBytes()
+    }
+
     /** Encode a [MobileDocument] to CBOR bytes (the DeviceResponse document entry). */
-    fun encodeMobileDocument(doc: MobileDocument): ByteArray {
+    fun encodeMobileDocument(doc: MobileDocument): ByteArray = encodeMobileDocumentObject(doc).EncodeToBytes()
+
+    private fun encodeMobileDocumentObject(doc: MobileDocument): CBORObject {
         val map = CBORObject.NewOrderedMap()
         map["docType"] = CBORObject.FromObject(doc.docType)
 
@@ -159,8 +326,10 @@ internal object MdocCbor {
             val arr = CBORObject.NewArray()
             items.forEach { item ->
                 // Each item is a tagged bstr (tag 24 = CBOR-encoded item)
-                val itemBytes = encodeIssuerSignedItem(item)
-                arr.Add(CBORObject.FromObjectAndTag(itemBytes, TAG_ENCODED_CBOR))
+                val taggedObj =
+                    item.rawItemBytes?.let { CBORObject.DecodeFromBytes(it) }
+                        ?: CBORObject.FromObjectAndTag(encodeIssuerSignedItem(item), TAG_ENCODED_CBOR)
+                arr.Add(taggedObj)
             }
             nsMap[ns] = arr
         }
@@ -170,7 +339,13 @@ internal object MdocCbor {
 
         doc.deviceSigned?.let { ds ->
             val deviceSignedMap = CBORObject.NewOrderedMap()
-            deviceSignedMap["nameSpaces"] = CBORObject.DecodeFromBytes(ds.nameSpaces)
+            val decodedNs = CBORObject.DecodeFromBytes(ds.nameSpaces)
+            deviceSignedMap["nameSpaces"] =
+                if (decodedNs.HasMostOuterTag(TAG_ENCODED_CBOR)) {
+                    decodedNs
+                } else {
+                    CBORObject.FromObjectAndTag(ds.nameSpaces, TAG_ENCODED_CBOR)
+                }
             val da = CBORObject.NewOrderedMap()
             ds.deviceAuth.deviceSignature?.let { da["deviceSignature"] = CBORObject.DecodeFromBytes(it) }
             ds.deviceAuth.deviceMac?.let { da["deviceMac"] = CBORObject.DecodeFromBytes(it) }
@@ -178,13 +353,26 @@ internal object MdocCbor {
             map["deviceSigned"] = deviceSignedMap
         }
 
-        return map.EncodeToBytes()
+        return map
     }
 
-    /** Decode a [MobileDocument] from CBOR bytes. */
+    /**
+     * Decode a [MobileDocument] from CBOR bytes. Accepts both ISO 18013-5 `DeviceResponse`
+     * envelopes (`{ version, documents: [...], status }`) and legacy bare `MobileDocument` maps.
+     */
     fun decodeMobileDocument(bytes: ByteArray): MobileDocument =
         decoding("MobileDocument") {
-            val map = CBORObject.DecodeFromBytes(bytes)
+            val root = CBORObject.DecodeFromBytes(bytes)
+            val map =
+                if (root.type == CBORType.Map && root.ContainsKey("documents")) {
+                    val docs = root["documents"]
+                    if (docs.type != CBORType.Array || docs.size() == 0) {
+                        throw IllegalStateException("DeviceResponse.documents must be a non-empty array")
+                    }
+                    docs[0]
+                } else {
+                    root
+                }
             val docType = required(map, "docType").AsString()
             val issuerSignedMap = required(map, "issuerSigned")
             val nsMap = required(issuerSignedMap, "nameSpaces")
@@ -194,13 +382,14 @@ internal object MdocCbor {
                 val items =
                     (0 until entry.value.size()).map { i ->
                         val taggedItem = entry.value[i]
-                        val itemBytes =
+                        val (itemBytes, rawTaggedBytes) =
                             if (taggedItem.HasMostOuterTag(TAG_ENCODED_CBOR)) {
-                                taggedItem.GetByteString()
+                                taggedItem.GetByteString() to taggedItem.EncodeToBytes()
                             } else {
-                                taggedItem.EncodeToBytes()
+                                val raw = taggedItem.EncodeToBytes()
+                                raw to CBORObject.FromObjectAndTag(raw, TAG_ENCODED_CBOR).EncodeToBytes()
                             }
-                        decodeIssuerSignedItem(itemBytes)
+                        decodeIssuerSignedItem(itemBytes).copy(rawItemBytes = rawTaggedBytes)
                     }
                 nameSpaces[ns] = items
             }
@@ -210,8 +399,15 @@ internal object MdocCbor {
             val deviceSigned =
                 map["deviceSigned"]?.let { ds ->
                     val da = ds["deviceAuth"]
+                    val nsObj = ds["nameSpaces"]
+                    val nsBytes =
+                        if (nsObj.HasMostOuterTag(TAG_ENCODED_CBOR)) {
+                            nsObj.GetByteString()
+                        } else {
+                            nsObj.EncodeToBytes()
+                        }
                     DeviceSigned(
-                        nameSpaces = ds["nameSpaces"].EncodeToBytes(),
+                        nameSpaces = nsBytes,
                         deviceAuth =
                             DeviceAuth(
                                 deviceSignature = da["deviceSignature"]?.EncodeToBytes(),

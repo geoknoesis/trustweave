@@ -244,6 +244,7 @@ class TrustWeave internal constructor(
                 autoAnchor = config.credentialConfig.autoAnchor,
                 defaultChain = config.credentialConfig.defaultChain,
                 blockchainService = blockchains,
+                didRegistry = config.didRegistry,
             )
         }
     }

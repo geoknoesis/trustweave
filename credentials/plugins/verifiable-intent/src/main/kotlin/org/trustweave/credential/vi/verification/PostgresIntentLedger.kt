@@ -278,9 +278,9 @@ public class PostgresIntentLedger
             challenge: String,
             budget: BudgetReservation,
         ): Boolean {
-            require(listOf(scope, transaction, challenge).all { it.matches(Regex("[A-Za-z0-9_-]{43}")) })
+            require(listOf(scope, transaction, challenge).all { it.matches(B64URL_SHA256_REGEX) })
             require(
-                budget.maximumOccurrences > 0 && budget.amount >= 0 && budget.maximum >= 0 && budget.currency.matches(Regex("[A-Z]{3}")),
+                budget.maximumOccurrences > 0 && budget.amount >= 0 && budget.maximum >= 0 && budget.currency.matches(CURRENCY_CODE_REGEX),
             )
             return source.connection.use { connection ->
                 connection.autoCommit = false
@@ -352,6 +352,11 @@ public class PostgresIntentLedger
                     throw failure
                 }
             }
+        }
+
+        public companion object {
+            private val B64URL_SHA256_REGEX = Regex("[A-Za-z0-9_-]{43}")
+            private val CURRENCY_CODE_REGEX = Regex("[A-Z]{3}")
         }
     }
 

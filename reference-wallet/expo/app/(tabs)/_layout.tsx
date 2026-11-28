@@ -60,7 +60,11 @@ export default function TabsLayout() {
           tabBarLabel: 'Wallet',
           headerRight: SettingsHeaderButton,
           tabBarIcon: ({ color, focused }) => (
-            <Ionicons name={focused ? 'wallet' : 'wallet-outline'} size={24} color={color} />
+            <Ionicons
+              name={focused ? 'wallet' : 'wallet-outline'}
+              size={24}
+              color={typeof color === 'string' ? color : undefined}
+            />
           ),
         }}
       />
@@ -71,7 +75,11 @@ export default function TabsLayout() {
           headerShown: false,
           tabBarLabel: 'Scan',
           tabBarIcon: ({ color, focused }) => (
-            <Ionicons name={focused ? 'qr-code' : 'qr-code-outline'} size={24} color={color} />
+            <Ionicons
+              name={focused ? 'qr-code' : 'qr-code-outline'}
+              size={24}
+              color={typeof color === 'string' ? color : undefined}
+            />
           ),
         }}
       />
@@ -83,7 +91,11 @@ export default function TabsLayout() {
           tabBarLabel: 'Activity',
           headerRight: SettingsHeaderButton,
           tabBarIcon: ({ color, focused }) => (
-            <Ionicons name={focused ? 'time' : 'time-outline'} size={24} color={color} />
+            <Ionicons
+              name={focused ? 'time' : 'time-outline'}
+              size={24}
+              color={typeof color === 'string' ? color : undefined}
+            />
           ),
         }}
       />

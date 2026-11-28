@@ -47,11 +47,17 @@ import kotlin.time.Duration.Companion.seconds
  *
  * @see <a href="https://w3c-ccg.github.io/did-method-web/">W3C did:web Specification</a>
  */
-class WebDidMethod(
+class WebDidMethod internal constructor(
     kms: KeyManagementService,
     httpClient: OkHttpClient,
-    private val config: WebDidConfig = WebDidConfig.default(),
-) : AbstractWebDidMethod("web", kms, httpClient) {
+    private val config: WebDidConfig,
+    ownsHttpClient: Boolean,
+) : AbstractWebDidMethod("web", kms, httpClient, ownsHttpClient) {
+    constructor(
+        kms: KeyManagementService,
+        httpClient: OkHttpClient,
+        config: WebDidConfig = WebDidConfig.default(),
+    ) : this(kms, httpClient, config, ownsHttpClient = false)
     companion object {
         /**
          * Default document path per W3C spec.
@@ -71,6 +77,11 @@ class WebDidMethod(
         private const val PATH_FORBIDDEN_CHARS = "/\\?#"
 
         /**
+         * RFC 1123 hostname label validation pattern (1..63 alphanumeric/hyphen chars, no leading/trailing hyphen).
+         */
+        private val RFC_1123_LABEL_REGEX = Regex("^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
+
+        /**
          * Redirect hops followed when [WebDidConfig.followRedirects] is enabled. Each hop is
          * re-checked against the HTTPS requirement and the SSRF guard.
          */
@@ -85,12 +96,26 @@ class WebDidMethod(
 
         /**
          * Creates a WebDidMethod with default configuration.
+         *
+         * When [httpClient] is omitted, an internal [OkHttpClient] is created and shut down
+         * when [close] is called.
          */
         fun create(
             kms: KeyManagementService,
-            httpClient: OkHttpClient = OkHttpClient(),
-        ): WebDidMethod = WebDidMethod(kms, httpClient, WebDidConfig.default())
+            httpClient: OkHttpClient? = null,
+        ): WebDidMethod =
+            if (httpClient != null) {
+                WebDidMethod(kms, httpClient, WebDidConfig.default(), ownsHttpClient = false)
+            } else {
+                WebDidMethod(kms, OkHttpClient(), WebDidConfig.default(), ownsHttpClient = true)
+            }
     }
+
+    private val logger = org.slf4j.LoggerFactory.getLogger(WebDidMethod::class.java)
+
+    /** [WebDidConfig.requireHttps] controls whether HTTPS is enforced for resolution and publishing. */
+    override val requireHttps: Boolean
+        get() = config.requireHttps
 
     /** [WebDidConfig.followRedirects] enables up to [MAX_REDIRECTS] manually checked hops. */
     override val maxRedirects: Int
@@ -131,7 +156,8 @@ class WebDidMethod(
                 config.documentPath
             }
 
-        val url = "https://$normalizedDomain$urlPath"
+        val scheme = if (config.requireHttps) "https" else "http"
+        val url = "$scheme://$normalizedDomain$urlPath"
 
         // Validate HTTPS if required
         if (config.requireHttps) {
@@ -259,12 +285,31 @@ class WebDidMethod(
                 DidMethodUtils.createErrorResolutionResult("invalidDid", e.message, method, did.value)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (e: Exception) {
+            } catch (e: TrustWeaveException) {
                 // Transport failures, SSRF-guard and redirect refusals, oversized or malformed
-                // responses: the DID itself may be well-formed, so these are not "invalidDid".
-                DidMethodUtils.createErrorResolutionResult("internalError", e.message, method, did.value)
+                // responses: log full details internally and return a sanitized error message.
+                logger.warn("Failed to resolve did:web '{}': {}", did.value, e.message, e)
+                DidMethodUtils.createErrorResolutionResult("internalError", sanitizeResolutionError(e), method, did.value)
+            } catch (e: Exception) {
+                logger.warn("Unexpected error resolving did:web '{}': {}", did.value, e.message, e)
+                DidMethodUtils.createErrorResolutionResult("internalError", "Failed to resolve did:web document", method, did.value)
             }
         }
+
+    private fun sanitizeResolutionError(e: TrustWeaveException): String {
+        val msg = e.message.orEmpty()
+        return when {
+            msg.contains("SSRF guard", ignoreCase = true) ->
+                "Resolution rejected by did:web SSRF guard"
+            msg.contains("redirect", ignoreCase = true) ->
+                "Resolution rejected by did:web redirect policy"
+            msg.contains("exceeds maximum allowed size", ignoreCase = true) ->
+                "DID document exceeds maximum allowed size"
+            msg.contains("HTTP ", ignoreCase = false) ->
+                "Failed to resolve did:web document from remote endpoint"
+            else -> "Failed to resolve did:web document"
+        }
+    }
 
     override suspend fun updateDid(
         did: Did,
@@ -413,9 +458,37 @@ class WebDidMethod(
             )
         }
 
+        val hostParts = host.split(":")
+        if (hostParts.size > 2) {
+            throw IllegalArgumentException(
+                "Invalid did:web DID: decoded host contains multiple ':' separators: $did",
+            )
+        }
+        val hostname = hostParts[0]
+        if (hostname.isEmpty() || hostname.length > 253) {
+            throw IllegalArgumentException(
+                "Invalid did:web DID: hostname length must be between 1 and 253 characters: $did",
+            )
+        }
+        val labels = hostname.split(".")
+        if (labels.any { it.isEmpty() || !RFC_1123_LABEL_REGEX.matches(it) }) {
+            throw IllegalArgumentException(
+                "Invalid did:web DID: hostname '$hostname' does not conform to RFC 1123: $did",
+            )
+        }
+        if (hostParts.size == 2) {
+            val portStr = hostParts[1]
+            val port = portStr.toIntOrNull()
+            if (portStr.isEmpty() || !portStr.all { it.isDigit() } || port == null || port !in 1..65535) {
+                throw IllegalArgumentException(
+                    "Invalid did:web DID: port '$portStr' must be a numeric port in 1..65535: $did",
+                )
+            }
+        }
+
         val pathSegments = segments.drop(1)
         pathSegments.forEach { segment ->
-            if (segment.any { it in PATH_FORBIDDEN_CHARS || it.isISOControl() }) {
+            if (segment.any { it in PATH_FORBIDDEN_CHARS || it.isWhitespace() || it.isISOControl() }) {
                 throw IllegalArgumentException(
                     "Invalid did:web DID: decoded path segment contains forbidden URL characters: $did",
                 )

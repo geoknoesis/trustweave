@@ -288,12 +288,18 @@ class VcLdProofEngineKeyFormatsTest {
                 ),
             )
 
-        // The detached JWS signature segment must be raw P1363, not the DER the KMS emitted.
+        // The detached JWS signature segment must be raw P1363, not the DER the KMS emitted,
+        // and emitted under `jws` with RFC 7797 b64=false / crit=["b64"].
         val proof = credential.proof as CredentialProof.LinkedDataProof
-        val parts = proof.proofValue.split(".")
-        assertEquals(3, parts.size, "proofValue must be a detached JWS (header..signature)")
+        val jws =
+            (proof.additionalProperties["jws"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+                ?: error("JsonWebSignature2020 proof must emit 'jws' property")
+        val parts = jws.split(".")
+        assertEquals(3, parts.size, "jws must be a detached JWS (header..signature)")
         val header = JWSHeader.parse(Base64URL(parts[0]))
         assertEquals(jwsAlgorithm, header.algorithm.name, "JWS header alg must match the requested algorithm")
+        assertEquals(false, header.isBase64URLEncodePayload, "RFC 7797 requires b64=false")
+        assertTrue(header.criticalParams?.contains("b64") == true, "RFC 7797 requires 'b64' in crit")
         val signatureBytes = Base64URL(parts[2]).decode()
         assertEquals(
             expectedSignatureLength,

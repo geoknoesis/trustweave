@@ -9,28 +9,40 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * A did:key created by this instance must resolve to the document `createDid` produced, whose verification
- * method fragment is the real KMS key id. Re-deriving it from the DID string instead gives the multibase as the
- * fragment, and signing then asks the KMS for a key that does not exist.
+ * Per W3C did:key v0.7 §3.2, `verificationMethod.id` is always `$did#$multibaseEncoded` both
+ * on creation and on resolution (same instance or cross-process), while the internal KMS key ID
+ * mapping is maintained separately.
  */
 class KeyDidMethodCreatedDocumentTest {
     @Test
-    fun `resolving a did created here returns the document with the real KMS key id`() =
+    fun `creating and resolving a did emits W3C did-key multibase verificationMethod fragment`() =
         runBlocking {
             val method = KeyDidMethod(InMemoryKeyManagementService())
             val created = method.createDid(DidCreationOptions())
+            val multibase = created.id.value.substringAfter("did:key:")
+            val expectedVmId = "${created.id.value}#$multibase"
+
+            assertEquals(
+                expectedVmId,
+                created.verificationMethod
+                    .first()
+                    .id.value,
+                "createDid must emit \$did#\$multibaseEncoded per W3C did:key §3.2",
+            )
+            assertTrue(
+                method.kmsKeyIdFor(created.id) != null,
+                "internal did -> kmsKeyId mapping must be recorded on createDid",
+            )
 
             val resolved = method.resolveDid(created.id)
 
             assertTrue(resolved is DidResolutionResult.Success, "expected Success, got $resolved")
             assertEquals(
-                created.verificationMethod
-                    .first()
-                    .id.value,
+                expectedVmId,
                 resolved.document.verificationMethod
                     .first()
                     .id.value,
-                "resolution must keep the KMS key id as the verification method fragment",
+                "resolution must return the W3C did:key §3.2 verificationMethod.id",
             )
         }
 

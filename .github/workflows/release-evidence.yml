@@ -23,6 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           # Full history: the tag commit must be proven to be an ancestor of origin/main below.
           fetch-depth: 0
       - name: Require the tagged commit to be on main

@@ -15,6 +15,7 @@ dependencies {
 
     // HTTP client for web-based DID methods
     implementation(libs.okhttp)
+    implementation(libs.slf4j.api)
 
     // Test dependencies
     testImplementation(project(":testkit"))

@@ -32,6 +32,7 @@ class CredentialIssuanceService(
     private val autoAnchor: Boolean = false,
     private val defaultChain: String? = null,
     private val blockchainService: org.trustweave.anchor.services.BlockchainService? = null,
+    private val didRegistry: org.trustweave.did.registry.DidMethodRegistry? = null,
 ) {
     /**
      * Issue a verifiable credential using the configured service.
@@ -57,6 +58,7 @@ class CredentialIssuanceService(
                             autoAnchor = autoAnchor,
                             defaultChain = defaultChain,
                             blockchainService = blockchainService,
+                            didRegistry = didRegistry,
                         )
                     builder.block()
                     builder.build()

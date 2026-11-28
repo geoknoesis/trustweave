@@ -153,7 +153,8 @@ class MdocCborTest {
         val e = assertFailsWith<MdocException> { MdocCbor.decodeIssuerSignedItem(noDigest) }
         assertTrue(e.message.contains("digestID"), e.message)
 
-        val msoMap = CBORObject.DecodeFromBytes(MdocCbor.encodeMso(mso()))
+        val msoTagged = CBORObject.DecodeFromBytes(MdocCbor.encodeMso(mso()))
+        val msoMap = CBORObject.DecodeFromBytes(msoTagged.GetByteString())
         msoMap.Remove(CBORObject.FromObject("validityInfo"))
         val msoError = assertFailsWith<MdocException> { MdocCbor.decodeMso(msoMap.EncodeToBytes()) }
         assertTrue(msoError.message.contains("validityInfo"), msoError.message)
@@ -174,7 +175,8 @@ class MdocCborTest {
 
     @Test
     fun `a malformed validity timestamp is a typed error`() {
-        val msoMap = CBORObject.DecodeFromBytes(MdocCbor.encodeMso(mso()))
+        val msoTagged = CBORObject.DecodeFromBytes(MdocCbor.encodeMso(mso()))
+        val msoMap = CBORObject.DecodeFromBytes(msoTagged.GetByteString())
         msoMap["validityInfo"]["validUntil"] = CBORObject.FromObject("yesterday")
         assertMalformed { MdocCbor.decodeMso(msoMap.EncodeToBytes()) }
     }

@@ -90,10 +90,15 @@ class DefaultUniversalResolver(
         ),
     httpClient: HttpClient? = null,
 ) : UniversalResolver {
+    companion object {
+        private val BASE_URL_REGEX = Regex("^https?://[^/]+")
+        private val SANITIZE_DID_REGEX = Regex("[\\r\\n\\t\\x00-\\x1F\\x7F]")
+    }
+
     init {
         // Validate and cache baseUrl format once during initialization
         require(baseUrl.isNotBlank()) { "Base URL cannot be blank" }
-        require(baseUrl.matches(Regex("^https?://[^/]+"))) {
+        require(baseUrl.matches(BASE_URL_REGEX)) {
             "Invalid base URL format: $baseUrl. Must be a valid HTTP/HTTPS URL."
         }
         // The API key is sent on every request: never in the clear to a non-loopback host.
@@ -156,7 +161,7 @@ class DefaultUniversalResolver(
         }
     }
 
-    private fun sanitizeDid(did: String): String = did.replace(Regex("[\\r\\n\\t\\x00-\\x1F\\x7F]"), "?").take(200)
+    private fun sanitizeDid(did: String): String = did.replace(SANITIZE_DID_REGEX, "?").take(200)
 
     /**
      * Normalises a URI host string for case-insensitive, JVM-version-independent comparison.

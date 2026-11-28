@@ -22,7 +22,7 @@ class WebDidMethodProvider : AbstractDidMethodProvider() {
         options: DidCreationOptions,
     ): DidMethod? {
         if (methodName.lowercase() != "web") return null
-        return WebDidMethod(resolveKms(options), createHttpClient(options), createConfig(options))
+        return WebDidMethod(resolveKms(options), createHttpClient(options), createConfig(options), ownsHttpClient = true)
     }
 
     /**

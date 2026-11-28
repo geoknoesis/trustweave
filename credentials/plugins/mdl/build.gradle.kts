@@ -22,6 +22,7 @@ dependencies {
     implementation(libs.bouncycastle.pkix)
 
     implementation(libs.okhttp)
+    implementation(libs.slf4j.api)
 
     testImplementation(project(":testkit"))
     testImplementation(libs.kotlinx.coroutines.test)

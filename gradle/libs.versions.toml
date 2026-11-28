@@ -71,7 +71,6 @@ azure-sdk-bom = "1.3.8"
 google-cloud-bom = "26.90.0"
 
 # Other
-vault-java-driver = "5.1.0"
 didcommx = "0.3.2"
 mongodb-bson = "5.13.0"
 azure-identity = "1.18.7"
@@ -164,7 +163,6 @@ azure-sdk-bom = { module = "com.azure:azure-sdk-bom", version.ref = "azure-sdk-b
 google-cloud-bom = { module = "com.google.cloud:libraries-bom", version.ref = "google-cloud-bom" }
 
 # Other
-vault-java-driver = { module = "com.bettercloud:vault-java-driver", version.ref = "vault-java-driver" }
 didcommx = { module = "org.didcommx:didcomm", version.ref = "didcommx" }
 mongodb-bson = { module = "org.mongodb:bson", version.ref = "mongodb-bson" }
 azure-identity = { module = "com.azure:azure-identity", version.ref = "azure-identity" }

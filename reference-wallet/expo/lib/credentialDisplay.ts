@@ -1,9 +1,11 @@
 import { Platform, useColorScheme } from 'react-native'
 import { b64uDecodeString } from './crypto'
-import { extractClaimsForDisplay } from './credentialClaims'
+import { extractClaimsForDisplay, humanClaimName } from './credentialClaims'
 import { shortDidFingerprint } from './issuerTrust'
 import { decodeSdJwtVc } from './sdjwt'
 import type { StoredCredential } from './storage'
+
+export { humanClaimName }
 
 const ACCENTS = ['#003399', '#1e3a8a', '#0d9488', '#6d28d9', '#0369a1', '#b45309']
 
@@ -54,13 +56,6 @@ export function formatIssuerLabel(issuerDid: string, issuerName?: string): strin
     return `Issuer · ${shortDidFingerprint(issuerDid)}`
   }
   return issuerDid.length > 28 ? `${issuerDid.slice(0, 28)}…` : issuerDid
-}
-
-export function humanClaimName(name: string): string {
-  return name
-    .replace(/([a-z])([A-Z])/g, '$1 $2')
-    .replace(/_/g, ' ')
-    .replace(/\b\w/g, (c) => c.toUpperCase())
 }
 
 export type TrustBadgeTone = 'success' | 'info' | 'warning' | 'danger' | 'neutral'

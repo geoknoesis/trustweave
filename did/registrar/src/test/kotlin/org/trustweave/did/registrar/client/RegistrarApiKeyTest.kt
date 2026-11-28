@@ -25,7 +25,7 @@ class RegistrarApiKeyTest {
                 server.enqueue(MockResponse().setResponseCode(200).setBody(finished))
                 server.enqueue(MockResponse().setResponseCode(200).setBody(finished))
                 server.start()
-                val registrar = DefaultUniversalRegistrar(baseUrl = server.url("").toString().trimEnd('/'), apiKey = "secret-key")
+                val registrar = DefaultUniversalRegistrar(baseUrl = "http://127.0.0.1:${server.port}", apiKey = "secret-key")
                 registrar.createDid("example", CreateDidOptions())
                 registrar.getOperationStatus("job-1")
                 assertEquals("Bearer secret-key", server.takeRequest().getHeader("Authorization"))

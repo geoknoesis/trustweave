@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.longOrNull
+import org.slf4j.LoggerFactory
 import org.trustweave.core.identifiers.Iri
 import org.trustweave.core.identifiers.KeyId
 import org.trustweave.credential.format.ProofSuiteId
@@ -23,6 +24,7 @@ import org.trustweave.credential.model.CredentialType
 import org.trustweave.credential.model.vc.CredentialProof
 import org.trustweave.credential.model.vc.VerifiableCredential
 import org.trustweave.credential.model.vc.VerifiablePresentation
+import org.trustweave.credential.proof.KMS_KEY_ID_OPTION
 import org.trustweave.credential.requests.IssuanceRequest
 import org.trustweave.credential.requests.PresentationRequest
 import org.trustweave.credential.requests.VerificationOptions
@@ -99,6 +101,8 @@ class MdocProofEngine(
     private val statusChecker: CredentialStatusChecker? = null,
     private val config: ProofEngineConfig = ProofEngineConfig(),
 ) : ProofEngine {
+    private val logger = LoggerFactory.getLogger(MdocProofEngine::class.java)
+
     companion object {
         /**
          * `ProofEngineConfig.properties` key (Boolean) explicitly opting in to resolving the
@@ -133,6 +137,8 @@ class MdocProofEngine(
         private const val ALG_ES384 = -35
         private const val ALG_ES512 = -36
         private const val ALG_EDDSA = -8
+
+        private val SUPPORTED_DIGEST_ALGORITHMS = setOf("SHA-256", "SHA-384", "SHA-512")
     }
 
     override val format = ProofSuiteId.MDOC
@@ -176,7 +182,10 @@ class MdocProofEngine(
             }
 
         val issuerKeyId =
-            request.issuerKeyId?.keyId
+            (opts[KMS_KEY_ID_OPTION] as? String)
+                ?.takeIf { it.isNotBlank() }
+                ?.let { KeyId(it) }
+                ?: request.issuerKeyId?.keyId
                 ?: throw MdocException("MISSING_ISSUER_KEY", "issuerKeyId is required for mDoc issuance")
 
         val now = Clock.System.now()
@@ -208,10 +217,10 @@ class MdocProofEngine(
             )
         }
 
-        // Build valueDigests: namespace → digestId → SHA-256(encodedItem)
+        // Build valueDigests: namespace → digestId → SHA-256(IssuerSignedItemBytes) per ISO 18013-5 §8.3.2.1.2.2
         val digests =
             items.associate { item ->
-                item.digestId to MdocCbor.digestItem(MdocCbor.encodeIssuerSignedItem(item))
+                item.digestId to MdocCbor.digestItem(MdocCbor.encodeIssuerSignedItemBytes(item))
             }
 
         val mso =
@@ -229,8 +238,24 @@ class MdocProofEngine(
                     ),
             )
 
-        val msoBytes = MdocCbor.encodeMso(mso)
-        val issuerAuthBytes = MdocCoseSign.sign(msoBytes, issuerKeyId, kms, algorithm)
+        val x5chain: List<ByteArray>? =
+            when (val raw = opts["x5chain"]) {
+                is ByteArray -> listOf(raw)
+                is X509Certificate -> listOf(raw.encoded)
+                is Collection<*> ->
+                    raw
+                        .mapNotNull {
+                            when (it) {
+                                is ByteArray -> it
+                                is X509Certificate -> it.encoded
+                                else -> null
+                            }
+                        }.takeIf { it.isNotEmpty() }
+                else -> null
+            }
+
+        val msoBytes = MdocCbor.encodeMso(mso, request.credentialStatus)
+        val issuerAuthBytes = MdocCoseSign.sign(msoBytes, issuerKeyId, kms, algorithm, x5chain)
 
         val mobileDoc =
             MobileDocument(
@@ -242,7 +267,7 @@ class MdocProofEngine(
                     ),
             )
 
-        val deviceResponseBytes = MdocCbor.encodeMobileDocument(mobileDoc)
+        val deviceResponseBytes = MdocCbor.encodeDeviceResponse(mobileDoc)
 
         return VerifiableCredential(
             context = listOf("https://www.w3.org/2018/credentials/v1"),
@@ -252,6 +277,7 @@ class MdocProofEngine(
             validFrom = validFrom,
             validUntil = validUntil,
             credentialSubject = request.credentialSubject,
+            credentialStatus = request.credentialStatus,
             proof =
                 CredentialProof.MdocProof(
                     deviceResponse = deviceResponseBytes,
@@ -320,6 +346,14 @@ class MdocProofEngine(
                 )
             }
 
+            // Validate MSO digestAlgorithm (ISO 18013-5 §9.1.2.4) — fail closed on unsupported algorithms
+            if (mso.digestAlgorithm !in SUPPORTED_DIGEST_ALGORITHMS) {
+                throw MdocException(
+                    "UNSUPPORTED_DIGEST_ALGORITHM",
+                    "Unsupported MSO digest algorithm: '${mso.digestAlgorithm}' (supported: $SUPPORTED_DIGEST_ALGORITHMS)",
+                )
+            }
+
             // Verify item digests against MSO valueDigests, collecting the verified items
             // for envelope reconciliation below.
             val verifiedItems = mutableListOf<IssuerSignedItem>()
@@ -331,7 +365,8 @@ class MdocProofEngine(
                     val expectedDigest =
                         namespaceDigests[item.digestId]
                             ?: throw MdocException.digestMismatch(namespace, item.digestId)
-                    val actualDigest = MdocCbor.digestItem(MdocCbor.encodeIssuerSignedItem(item))
+                    val itemBytesToDigest = item.rawItemBytes ?: MdocCbor.encodeIssuerSignedItemBytes(item)
+                    val actualDigest = MdocCbor.digestItem(itemBytesToDigest, mso.digestAlgorithm)
                     if (!expectedDigest.contentEquals(actualDigest)) {
                         throw MdocException.digestMismatch(namespace, item.digestId)
                     }
@@ -347,27 +382,27 @@ class MdocProofEngine(
             // Device authentication (ISO 18013-5 §9.1.3).
             verifyDeviceAuthentication(credential, doc, mso, options)?.let { return it }
 
-            // Revocation / suspension check.
-            //
-            // A status that cannot be determined (a CheckFailed result, or a checker that throws) is
-            // not "probably fine": an attacker who can make the status endpoint unreachable would
-            // otherwise keep a revoked credential alive. It is therefore routed through the
-            // verifier's RevocationFailurePolicy, exactly as the SD-JWT and VC-LD engines do:
-            //  - FAIL_CLOSED (the default) rejects the credential,
-            //  - FAIL_WITH_WARNING accepts it and records a warning on the result,
-            //  - FAIL_OPEN accepts it, and only because the verifier chose that explicitly.
-            // Conclusive outcomes (valid, revoked, suspended) keep their typed results.
-            //
-            // The checker is the one passed to the constructor, else the "statusChecker" entry of the
-            // engine config; with neither (or a credential that carries no status entry) there is
-            // nothing to consult and this step is skipped, as before. Warnings produced by the
-            // policy are returned on the Valid result below, so a caller can see that the status
-            // was not actually confirmed. See checkRevocationStatus.
+            // Signed MSO revocation status is authoritative: the unsigned envelope copy can be
+            // stripped (hiding a revoked mDoc) or repointed at a clean list entry.
+            val signedStatus = MdocCbor.decodeMsoStatus(msoBytes)
+            val envelopeStatus = credential.credentialStatus
+            if (envelopeStatus != null && (signedStatus == null || !sameStatusEntry(envelopeStatus, signedStatus))) {
+                return VerificationResult.Invalid.InvalidProof(
+                    credential = credential,
+                    reason = "Envelope credentialStatus does not match the signed MSO status (possible envelope tampering)",
+                    errors = listOf("Envelope credentialStatus differs from the issuer-signed MSO status"),
+                )
+            }
+            val verifiedCredential = if (signedStatus != null) credential.copy(credentialStatus = signedStatus) else credential
+
+            // Revocation / suspension check evaluated against the signed MSO status.
+            // An undeterminable status (including missing statusChecker when signedStatus != null)
+            // is routed through options.revocationFailurePolicy (fail closed by default).
             val statusWarnings = mutableListOf<String>()
-            checkRevocationStatus(credential, options, statusWarnings)?.let { return it }
+            checkRevocationStatus(verifiedCredential, options, statusWarnings)?.let { return it }
 
             VerificationResult.Valid(
-                credential = credential,
+                credential = verifiedCredential,
                 issuerIri = credential.issuer.id,
                 subjectIri = credential.credentialSubject.id,
                 issuedAt = mso.validityInfo.signed,
@@ -383,10 +418,11 @@ class MdocProofEngine(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: Exception) {
+            logger.error("Failed to verify mDoc proof: credentialId={}, error={}", credential.id?.value ?: "unknown", e.message, e)
             VerificationResult.Invalid.InvalidProof(
                 credential = credential,
-                reason = "mDoc verification failed: ${e.message}",
-                errors = listOf(e.message ?: "Unknown error"),
+                reason = "Failed to verify mDoc proof",
+                errors = listOf("Verification error"),
             )
         }
     }
@@ -432,7 +468,7 @@ class MdocProofEngine(
                             ),
                         proof =
                             CredentialProof.MdocProof(
-                                deviceResponse = MdocCbor.encodeMobileDocument(filteredDoc),
+                                deviceResponse = MdocCbor.encodeDeviceResponse(filteredDoc),
                                 docType = mdocProof.docType,
                             ),
                     )
@@ -619,7 +655,9 @@ class MdocProofEngine(
         publicKey: PublicKey,
     ): ByteArray {
         val coseSign1 = CBORObject.DecodeFromBytes(coseSign1Bytes)
-        if (coseSign1.size() != 4) throw MdocException.invalidCoseSign1("Expected 4-element array")
+        if (coseSign1.type != CBORType.Array || coseSign1.size() != 4) {
+            throw MdocException.invalidCoseSign1("Expected 4-element array")
+        }
 
         val protectedHeaderBytes = coseSign1[0].GetByteString()
         val payloadBytes = coseSign1[2].GetByteString()
@@ -906,18 +944,29 @@ class MdocProofEngine(
             else -> element.toString()
         }
 
+    private fun sameStatusEntry(
+        a: org.trustweave.credential.model.vc.CredentialStatus,
+        b: org.trustweave.credential.model.vc.CredentialStatus,
+    ): Boolean =
+        a.id == b.id &&
+            a.type == b.type &&
+            a.statusPurpose == b.statusPurpose &&
+            a.statusListIndex == b.statusListIndex &&
+            a.statusListCredential == b.statusListCredential
+
     /**
      * Runs the status checker (the constructor one, else the `statusChecker` config property) and
-     * applies [VerificationOptions.revocationFailurePolicy] to an undeterminable status. Returns the
-     * result to reject with, or `null` to continue; policy warnings are appended to [warnings].
+     * applies [VerificationOptions.revocationFailurePolicy] to an undeterminable status (including
+     * when no status checker is configured for a status-bearing credential). Returns the result to
+     * reject with, or `null` to continue; policy warnings are appended to [warnings].
      */
     private suspend fun checkRevocationStatus(
         credential: VerifiableCredential,
         options: VerificationOptions,
         warnings: MutableList<String>,
     ): VerificationResult.Invalid? {
+        if (!options.checkRevocation || credential.credentialStatus == null) return null
         val checker = statusChecker ?: (config.properties["statusChecker"] as? CredentialStatusChecker)
-        if (checker == null || credential.credentialStatus == null) return null
         val verdict =
             org.trustweave.credential.status.StatusCheckPolicy
                 .evaluate(credential, checker, options.revocationFailurePolicy)
@@ -932,10 +981,11 @@ class MdocProofEngine(
             )
         }
         if (status is CredentialStatusCheckResult.Suspended) {
-            return VerificationResult.Invalid.InvalidProof(
+            return VerificationResult.Invalid.Suspended(
                 credential = credential,
-                reason = "Credential is suspended: ${status.reason ?: "no reason provided"}",
-                errors = listOf("Credential suspended"),
+                suspendedAt = null,
+                reason = status.reason,
+                errors = listOf("Credential is suspended: ${status.reason ?: "no reason provided"}"),
             )
         }
         return null

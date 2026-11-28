@@ -4,6 +4,8 @@ import com.nimbusds.jose.JWSAlgorithm
 import com.nimbusds.jose.JWSHeader
 import com.nimbusds.jose.util.Base64URL
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
@@ -26,6 +28,7 @@ import org.trustweave.credential.model.vc.CredentialProof
 import org.trustweave.credential.model.vc.Issuer
 import org.trustweave.credential.model.vc.VerifiableCredential
 import org.trustweave.credential.model.vc.VerifiablePresentation
+import org.trustweave.credential.proof.KMS_KEY_ID_OPTION
 import org.trustweave.credential.proof.ProofPurpose
 import org.trustweave.credential.requests.IssuanceRequest
 import org.trustweave.credential.requests.PresentationRequest
@@ -110,30 +113,46 @@ internal class VcLdProofEngine(
                 is Issuer.ObjectIssuer -> issuer.id
             }
 
-        // Get key ID for signing (extract key part from VerificationMethodId if needed)
+        // Get key ID for signing: honor explicit KMS key ID override (e.g. did:key with Vault
+        // Transit where the KMS key ID differs from the W3C verificationMethod fragment), falling
+        // back to extracting the fragment from request.issuerKeyId.
         val keyId =
-            ProofEngineUtils.extractKeyId(request.issuerKeyId?.value)
+            (request.proofOptions?.additionalOptions?.get(KMS_KEY_ID_OPTION) as? String)
+                ?.takeIf { it.isNotBlank() }
+                ?: ProofEngineUtils.extractKeyId(request.issuerKeyId?.value)
                 ?: throw IllegalArgumentException("issuerKeyId is required for signing")
 
-        logger.debug("Issuing VC-LD credential: issuerKeyId={}, extracted keyId={}", request.issuerKeyId?.value, keyId)
+        logger.debug("Issuing VC-LD credential: issuerKeyId={}, signing keyId={}", request.issuerKeyId?.value, keyId)
 
         // Generate credential ID if not provided (must be consistent between document building and credential object)
         val credentialId = request.id ?: CredentialId("urn:uuid:${UUID.randomUUID()}")
 
-        val requestedSuite =
+        val declaredContexts =
+            (request.proofOptions?.additionalOptions?.get(JsonLdDocumentBuilder.CONTEXTS_OPTION) as? List<*>)
+                ?.filterIsInstance<String>()
+                .orEmpty()
+        val targetsPureVc2 = JsonLdDocumentBuilder.isPureVc2(declaredContexts)
+
+        val explicitSuite =
             request.proofOptions
                 ?.additionalOptions
                 ?.get("proofType")
                 ?.toString()
                 ?.removeSurrounding("\"")
-                ?: CredentialConstants.ProofTypes.ED25519_SIGNATURE_2020
-
-        val proofSuiteContext =
-            if (requestedSuite == CredentialConstants.ProofTypes.JSON_WEB_SIGNATURE_2020) {
-                CredentialConstants.SecuritySuites.JSON_WEB_SIGNATURE_2020_V1
-            } else {
-                CredentialConstants.SecuritySuites.ED25519_2020_V1
-            }
+                ?.takeIf { it.isNotBlank() }
+        val requestedSuite =
+            explicitSuite
+                ?: if (targetsPureVc2) {
+                    DATA_INTEGRITY_PROOF
+                } else {
+                    CredentialConstants.ProofTypes.ED25519_SIGNATURE_2020
+                }
+        val cryptosuite =
+            resolveCryptosuiteIfDataIntegrity(
+                requestedSuite = requestedSuite,
+                additionalOptions = request.proofOptions?.additionalOptions.orEmpty(),
+            )
+        val proofSuiteContext = resolveProofSuiteContext(requestedSuite, isPureVc2 = targetsPureVc2)
 
         // Resolve the credential's @context: contexts declared by the request are preserved
         // (claim terms must be defined or canonicalization fails closed), the proof-suite
@@ -143,8 +162,8 @@ internal class VcLdProofEngine(
         // Build VC document for canonicalization (must use same ID that will be in the credential object)
         val vcDocument = JsonLdDocumentBuilder.build(request, credentialId.value, contexts)
 
-        // Canonicalize document (without proof)
-        val canonicalDocument = canonicalizationPort.canonicalize(vcDocument)
+        // Canonicalize document (without proof) on Dispatchers.IO in case opt-in remote context fetching is enabled
+        val canonicalDocument = withContext(Dispatchers.IO) { canonicalizationPort.canonicalize(vcDocument) }
         logger.debug("Canonicalized document for signing: length={}", canonicalDocument.length)
 
         // Get verification method ID
@@ -166,6 +185,7 @@ internal class VcLdProofEngine(
         val proofCreated = Clock.System.now()
         val additionalProperties =
             buildMap<String, JsonElement> {
+                cryptosuite?.let { put("cryptosuite", JsonPrimitive(it)) }
                 request.proofOptions?.challenge?.let { put("challenge", JsonPrimitive(it)) }
                 request.proofOptions?.domain?.let { put("domain", JsonPrimitive(it)) }
             }
@@ -182,7 +202,7 @@ internal class VcLdProofEngine(
                 proofPurpose = proofPurpose,
                 additionalProperties = additionalProperties,
             )
-        val canonicalProofOptions = canonicalizationPort.canonicalize(proofOptionsDocument)
+        val canonicalProofOptions = withContext(Dispatchers.IO) { canonicalizationPort.canonicalize(proofOptionsDocument) }
         val signingPayload = ProofEngineUtils.composeDataIntegrityPayload(canonicalProofOptions, canonicalDocument)
 
         // JsonWebSignature2020 uses a JWS-based proofValue; all other suites use base64url raw bytes
@@ -202,14 +222,21 @@ internal class VcLdProofEngine(
             }
         logger.debug("Generated signature for VC-LD credential: prefix={}", finalSignature.take(20))
 
+        val isJws2020 = requestedSuite == CredentialConstants.ProofTypes.JSON_WEB_SIGNATURE_2020
+        val proofAdditionalProperties =
+            if (isJws2020) {
+                additionalProperties + ("jws" to JsonPrimitive(finalSignature))
+            } else {
+                additionalProperties
+            }
         val linkedDataProof =
             CredentialProof.LinkedDataProof(
                 type = requestedSuite,
                 created = proofCreated,
                 verificationMethod = verificationMethod,
                 proofPurpose = proofPurpose,
-                proofValue = finalSignature,
-                additionalProperties = additionalProperties,
+                proofValue = if (isJws2020) "" else finalSignature,
+                additionalProperties = proofAdditionalProperties,
             )
 
         // Build VerifiableCredential (context must match the signed canonical document).
@@ -252,6 +279,15 @@ internal class VcLdProofEngine(
             // Extract issuer IRI
             val issuerIri = extractIssuerIri(credential)
 
+            // Validate proof suite type and cryptosuite before canonicalization / verification.
+            validateSupportedProofSuite(proof)?.let { errorReason ->
+                return createInvalidProofResult(
+                    credential,
+                    errorReason,
+                    errorReason,
+                )
+            }
+
             // Enforce proof purpose: credential proofs must be assertions. A proof created
             // for another purpose (e.g. keyAgreement) must not be accepted here.
             val expectedPurpose = CredentialConstants.ProofPurposes.ASSERTION_METHOD
@@ -270,11 +306,13 @@ internal class VcLdProofEngine(
                 vmResolver.resolve(issuerIri, proof.verificationMethod, expectedPurpose)
                     ?: return createInvalidIssuerResult(credential, issuerIri)
 
-            // Canonicalize document
+            // Canonicalize document on Dispatchers.IO in case opt-in remote context fetching is enabled
             val canonical =
-                canonicalizationPort.canonicalize(
-                    JsonLdDocumentBuilder.buildWithoutProof(credential),
-                )
+                withContext(Dispatchers.IO) {
+                    canonicalizationPort.canonicalize(
+                        JsonLdDocumentBuilder.buildWithoutProof(credential),
+                    )
+                }
             logger.debug(
                 "Verifying VC-LD credential: canonicalLength={}, verificationMethod={}, publicKeyJwkPresent={}",
                 canonical.length,
@@ -294,7 +332,7 @@ internal class VcLdProofEngine(
                     proofPurpose = proof.proofPurpose,
                     additionalProperties = proof.additionalProperties,
                 )
-            val canonicalProofOptions = canonicalizationPort.canonicalize(proofOptionsDocument)
+            val canonicalProofOptions = withContext(Dispatchers.IO) { canonicalizationPort.canonicalize(proofOptionsDocument) }
             val verificationPayload = ProofEngineUtils.composeDataIntegrityPayload(canonicalProofOptions, canonical)
 
             // Verify signature
@@ -333,8 +371,9 @@ internal class VcLdProofEngine(
                 statusChecker
                     ?: (config.properties["statusChecker"] as? CredentialStatusChecker)
             val statusWarnings = mutableListOf<String>()
-            if (options.checkRevocation && effectiveChecker != null && credential.credentialStatus != null) {
-                // An undeterminable status follows options.revocationFailurePolicy (fail closed by default).
+            if (options.checkRevocation && credential.credentialStatus != null) {
+                // An undeterminable status (including missing statusChecker) follows
+                // options.revocationFailurePolicy (fail closed by default).
                 val outcome =
                     RevocationChecker.checkWithStatusChecker(credential, effectiveChecker, options.revocationFailurePolicy)
                 outcome.failure?.let { return it }
@@ -345,10 +384,11 @@ internal class VcLdProofEngine(
                         revokedAt = null,
                         errors = listOf("Credential has been revoked: ${status.reason ?: "no reason provided"}"),
                     )
-                    is CredentialStatusCheckResult.Suspended -> return VerificationResult.Invalid.InvalidProof(
+                    is CredentialStatusCheckResult.Suspended -> return VerificationResult.Invalid.Suspended(
                         credential = credential,
-                        reason = "Credential is suspended: ${status.reason ?: "no reason provided"}",
-                        errors = listOf("Credential suspended"),
+                        suspendedAt = null,
+                        reason = status.reason,
+                        errors = listOf("Credential is suspended: ${status.reason ?: "no reason provided"}"),
                     )
                     else -> {}
                 }
@@ -364,8 +404,8 @@ internal class VcLdProofEngine(
             logger.error("Failed to verify VC-LD proof: credentialId={}, error={}", credential.id?.value ?: "unknown", e.message, e)
             createInvalidProofResult(
                 credential,
-                "Failed to verify VC-LD proof: ${e.message}",
-                "Verification error: ${e.message}",
+                "Failed to verify VC-LD proof",
+                "Verification error",
             )
         }
     }
@@ -384,7 +424,17 @@ internal class VcLdProofEngine(
         proof: CredentialProof.LinkedDataProof,
         verificationMethod: VerificationMethod,
     ): Boolean {
-        val isValid = verifySignature(payload, proof.proofValue, verificationMethod, proof.type)
+        val signatureValue =
+            if (proof.type == CredentialConstants.ProofTypes.JSON_WEB_SIGNATURE_2020) {
+                (proof.additionalProperties["jws"] as? JsonPrimitive)
+                    ?.takeIf { it.isString }
+                    ?.content
+                    ?.takeIf { it.isNotBlank() }
+                    ?: proof.proofValue
+            } else {
+                proof.proofValue
+            }
+        val isValid = verifySignature(payload, signatureValue, verificationMethod, proof.type)
         logger.debug("VC-LD signature verification result: isValid={}", isValid)
         return isValid
     }
@@ -414,6 +464,10 @@ internal class VcLdProofEngine(
             formatMetadata =
                 buildJsonObject {
                     put("proofType", proof.type)
+                    (proof.additionalProperties["cryptosuite"] as? JsonPrimitive)
+                        ?.takeIf { it.isString }
+                        ?.content
+                        ?.let { put("cryptosuite", it) }
                     put("verificationMethod", proof.verificationMethod)
                     put("proofPurpose", proof.proofPurpose)
                 },
@@ -495,9 +549,18 @@ internal class VcLdProofEngine(
             credentials.first().credentialSubject.id
                 ?: throw IllegalArgumentException("Cannot create presentation: credential subject has no id")
 
+        val isVc2Presentation = credentials.any { JsonLdDocumentBuilder.isPureVc2(it.context) }
+        val baseContext =
+            if (isVc2Presentation) {
+                CredentialConstants.VcContexts.VC_2_0
+            } else {
+                CredentialConstants.VcContexts.VC_1_1
+            }
+
         val proofOptions =
             request.proofOptions
                 ?: return VerifiablePresentation(
+                    context = listOf(baseContext),
                     type = listOf(CredentialType.Custom("VerifiablePresentation")),
                     holder = holder,
                     verifiableCredential = credentials,
@@ -515,7 +578,9 @@ internal class VcLdProofEngine(
                 )
 
         val keyId =
-            ProofEngineUtils.extractKeyId(verificationMethodIdString)
+            (proofOptions.additionalOptions[KMS_KEY_ID_OPTION] as? String)
+                ?.takeIf { it.isNotBlank() }
+                ?: ProofEngineUtils.extractKeyId(verificationMethodIdString)
                 ?: throw IllegalArgumentException(
                     "Could not extract keyId from proofOptions.verificationMethod: '$verificationMethodIdString'",
                 )
@@ -527,28 +592,34 @@ internal class VcLdProofEngine(
                 vmResolver.buildVerificationMethodId(holder.value, verificationMethodIdString)
             }
 
-        val requestedSuite =
+        val explicitSuite =
             proofOptions.additionalOptions["proofType"]
                 ?.toString()
                 ?.removeSurrounding("\"")
-                ?: CredentialConstants.ProofTypes.ED25519_SIGNATURE_2020
-
-        val proofSuiteContext =
-            if (requestedSuite == CredentialConstants.ProofTypes.JSON_WEB_SIGNATURE_2020) {
-                CredentialConstants.SecuritySuites.JSON_WEB_SIGNATURE_2020_V1
-            } else {
-                CredentialConstants.SecuritySuites.ED25519_2020_V1
-            }
+                ?.takeIf { it.isNotBlank() }
+        val requestedSuite =
+            explicitSuite
+                ?: if (isVc2Presentation) {
+                    DATA_INTEGRITY_PROOF
+                } else {
+                    CredentialConstants.ProofTypes.ED25519_SIGNATURE_2020
+                }
+        val cryptosuite =
+            resolveCryptosuiteIfDataIntegrity(
+                requestedSuite = requestedSuite,
+                additionalOptions = proofOptions.additionalOptions,
+            )
+        val proofSuiteContext = resolveProofSuiteContext(requestedSuite, isPureVc2 = isVc2Presentation)
 
         val contexts =
             buildList {
-                add(CredentialConstants.VcContexts.VC_1_1)
+                add(baseContext)
                 val extraContexts =
                     (proofOptions.additionalOptions[JsonLdDocumentBuilder.CONTEXTS_OPTION] as? Collection<*>)
                         ?.mapNotNull { it?.toString()?.takeIf(String::isNotBlank) }
                         .orEmpty()
                 extraContexts.forEach { if (it !in this) add(it) }
-                if (proofSuiteContext !in this) add(proofSuiteContext)
+                if (proofSuiteContext != null && proofSuiteContext !in this) add(proofSuiteContext)
             }
 
         // Presentations authenticate the holder; default ProofOptions.purpose (AssertionMethod)
@@ -569,6 +640,7 @@ internal class VcLdProofEngine(
 
         val additionalProperties =
             buildMap<String, JsonElement> {
+                cryptosuite?.let { put("cryptosuite", JsonPrimitive(it)) }
                 challenge?.let { put("challenge", JsonPrimitive(it)) }
                 domain?.let { put("domain", JsonPrimitive(it)) }
             }
@@ -593,7 +665,7 @@ internal class VcLdProofEngine(
                 }
             }
 
-        val canonicalVp = canonicalizationPort.canonicalize(vpDocument)
+        val canonicalVp = withContext(Dispatchers.IO) { canonicalizationPort.canonicalize(vpDocument) }
         val proofCreated = Clock.System.now()
         val proofOptionsDocument =
             ProofEngineUtils.buildProofOptionsDocument(
@@ -604,7 +676,7 @@ internal class VcLdProofEngine(
                 proofPurpose = proofPurpose,
                 additionalProperties = additionalProperties,
             )
-        val canonicalProofOptions = canonicalizationPort.canonicalize(proofOptionsDocument)
+        val canonicalProofOptions = withContext(Dispatchers.IO) { canonicalizationPort.canonicalize(proofOptionsDocument) }
         val signingPayload = ProofEngineUtils.composeDataIntegrityPayload(canonicalProofOptions, canonicalVp)
 
         val finalSignature =
@@ -620,14 +692,21 @@ internal class VcLdProofEngine(
                 signPayload(signingPayload, keyId)
             }
 
+        val isJws2020 = requestedSuite == CredentialConstants.ProofTypes.JSON_WEB_SIGNATURE_2020
+        val proofAdditionalProperties =
+            if (isJws2020) {
+                additionalProperties + ("jws" to JsonPrimitive(finalSignature))
+            } else {
+                additionalProperties
+            }
         val linkedDataProof =
             CredentialProof.LinkedDataProof(
                 type = requestedSuite,
                 created = proofCreated,
                 verificationMethod = verificationMethod,
                 proofPurpose = proofPurpose,
-                proofValue = finalSignature,
-                additionalProperties = additionalProperties,
+                proofValue = if (isJws2020) "" else finalSignature,
+                additionalProperties = proofAdditionalProperties,
             )
 
         return unsignedPresentation.copy(proof = linkedDataProof)
@@ -696,9 +775,16 @@ internal class VcLdProofEngine(
             return jwsVerificationAdapter.verifyDetachedJws(proofValue, payload, verificationMethod)
         }
 
-        // Ed25519Signature2020 proofValue is multibase base58-btc ('z' prefix) per the
-        // suite specification; 'u' (base64url multibase) and legacy raw base64url
-        // (issued by earlier TrustWeave versions) are also accepted.
+        if (proofType != CredentialConstants.ProofTypes.ED25519_SIGNATURE_2020 &&
+            proofType != DATA_INTEGRITY_PROOF
+        ) {
+            logger.warn("Unsupported VC-LD proof type: {}", proofType)
+            return false
+        }
+
+        // Ed25519Signature2020 / DataIntegrityProof (eddsa-rdfc-2022) proofValue is multibase
+        // base58-btc ('z' prefix) per the suite specification; 'u' (base64url multibase) and
+        // legacy raw base64url (issued by earlier TrustWeave versions) are also accepted.
         val signatureBytes = ProofEngineUtils.decodeEd25519ProofValue(proofValue)
         if (signatureBytes == null) {
             logger.error("Failed to decode proofValue (not multibase base58-btc/base64url, nor raw base64url)")
@@ -707,6 +793,75 @@ internal class VcLdProofEngine(
 
         logger.debug("Verifying signature: signatureLength={}, payloadLength={}", signatureBytes.size, payload.size)
         return signatureVerificationPort.verify(payload, signatureBytes, verificationMethod, proofType)
+    }
+
+    private fun resolveProofSuiteContext(
+        requestedSuite: String,
+        isPureVc2: Boolean,
+    ): String? =
+        when (requestedSuite) {
+            CredentialConstants.ProofTypes.ED25519_SIGNATURE_2020 ->
+                CredentialConstants.SecuritySuites.ED25519_2020_V1
+            CredentialConstants.ProofTypes.JSON_WEB_SIGNATURE_2020 ->
+                CredentialConstants.SecuritySuites.JSON_WEB_SIGNATURE_2020_V1
+            DATA_INTEGRITY_PROOF ->
+                // W3C VC 2.0 base context natively defines DataIntegrityProof; appending
+                // data-integrity-v2 alongside credentials/v2 triggers JSON-LD 1.1 protected-term
+                // redefinition. VC 1.1 credentials require data-integrity-v2 explicitly.
+                if (isPureVc2) null else CredentialConstants.SecuritySuites.DATA_INTEGRITY_V2
+            else ->
+                throw IllegalArgumentException(
+                    "Unsupported VC-LD proofType '$requestedSuite'; supported proofTypes are " +
+                        "'${CredentialConstants.ProofTypes.ED25519_SIGNATURE_2020}', " +
+                        "'${CredentialConstants.ProofTypes.JSON_WEB_SIGNATURE_2020}', and '$DATA_INTEGRITY_PROOF'",
+                )
+        }
+
+    private fun resolveCryptosuiteIfDataIntegrity(
+        requestedSuite: String,
+        additionalOptions: Map<String, Any?>,
+    ): String? {
+        if (requestedSuite != DATA_INTEGRITY_PROOF) return null
+        val requested =
+            additionalOptions["cryptosuite"]
+                ?.toString()
+                ?.removeSurrounding("\"")
+                ?.takeIf { it.isNotBlank() }
+                ?: CRYPTOSUITE_EDDSA_RDFC_2022
+        if (requested != CRYPTOSUITE_EDDSA_RDFC_2022) {
+            throw IllegalArgumentException(
+                "Unsupported DataIntegrityProof cryptosuite '$requested'; supported cryptosuite is '$CRYPTOSUITE_EDDSA_RDFC_2022'",
+            )
+        }
+        return requested
+    }
+
+    private fun validateSupportedProofSuite(proof: CredentialProof.LinkedDataProof): String? =
+        when (proof.type) {
+            CredentialConstants.ProofTypes.ED25519_SIGNATURE_2020,
+            CredentialConstants.ProofTypes.JSON_WEB_SIGNATURE_2020,
+            -> null
+            DATA_INTEGRITY_PROOF -> {
+                val suite =
+                    (proof.additionalProperties["cryptosuite"] as? JsonPrimitive)
+                        ?.takeIf { it.isString }
+                        ?.content
+                if (suite == CRYPTOSUITE_EDDSA_RDFC_2022) {
+                    null
+                } else {
+                    "Unsupported or missing DataIntegrityProof cryptosuite '${suite ?: "<absent>"}'; " +
+                        "supported cryptosuite is '$CRYPTOSUITE_EDDSA_RDFC_2022'"
+                }
+            }
+            else ->
+                "Unsupported Linked Data Proof type '${proof.type}'; supported types are " +
+                    "'${CredentialConstants.ProofTypes.ED25519_SIGNATURE_2020}', " +
+                    "'${CredentialConstants.ProofTypes.JSON_WEB_SIGNATURE_2020}', and '$DATA_INTEGRITY_PROOF'"
+        }
+
+    companion object {
+        internal const val DATA_INTEGRITY_PROOF = CredentialConstants.ProofTypes.BBS_2023
+        internal const val CRYPTOSUITE_EDDSA_RDFC_2022 = "eddsa-rdfc-2022"
     }
 
     /**
@@ -728,10 +883,14 @@ internal class VcLdProofEngine(
                 "ES512" -> JWSAlgorithm.ES512
                 else -> throw IllegalArgumentException("Unsupported JsonWebSignature2020 algorithm: '$algorithm'")
             }
-        val header = JWSHeader.Builder(jwsAlgorithm).build()
-        val signingInput =
-            "${header.toBase64URL()}.${Base64URL.encode(payload)}"
-                .toByteArray(Charsets.UTF_8)
+        // RFC 7797 / W3C JsonWebSignature2020: detached unencoded payload requires b64=false & crit=["b64"].
+        val header =
+            JWSHeader
+                .Builder(jwsAlgorithm)
+                .base64URLEncodePayload(false)
+                .criticalParams(setOf("b64"))
+                .build()
+        val signingInput = "${header.toBase64URL()}.".toByteArray(Charsets.US_ASCII) + payload
         val signResult = kms.sign(KeyId(keyId), signingInput)
         val sigBytes =
             when (signResult) {

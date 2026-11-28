@@ -23,6 +23,7 @@ import org.trustweave.kms.results.DeleteKeyResult
 import org.trustweave.kms.results.GenerateKeyResult
 import org.trustweave.kms.results.GetPublicKeyResult
 import org.trustweave.kms.results.SignResult
+import org.trustweave.kms.util.CacheEntry
 import org.trustweave.kms.util.EcdsaSignatureCodec
 import org.trustweave.kms.util.KmsInputValidator
 import java.math.BigInteger
@@ -75,17 +76,32 @@ class AzureKeyManagementService(
                 Algorithm.RSA.RSA_3072,
                 Algorithm.RSA.RSA_4096,
             )
+
+        /** Maximum number of entries kept in [cryptoClientCache] and [keyAlgorithmCache]. */
+        const val MAX_CACHE_ENTRIES = 1024
     }
 
     private val logger = LoggerFactory.getLogger(AzureKeyManagementService::class.java)
 
     /** How long [deleteKey] waits for Azure to finish the soft delete. */
     private val deleteTimeoutMillis: Long = 60_000L
-    private val cryptoClientCache = java.util.concurrent.ConcurrentHashMap<String, CryptographyClient>()
+    private val cryptoClientCache = java.util.concurrent.ConcurrentHashMap<String, CacheEntry<CryptographyClient>>()
 
     // Cache for resolved key algorithms to avoid re-fetching key metadata on every sign() call.
     // Invalidated by clearCryptoClientCache() when a key rotation is performed.
-    private val keyAlgorithmCache = java.util.concurrent.ConcurrentHashMap<String, Algorithm>()
+    private val keyAlgorithmCache = java.util.concurrent.ConcurrentHashMap<String, CacheEntry<Algorithm>>()
+
+    private fun <T> evictCacheIfNeeded(cache: java.util.concurrent.ConcurrentHashMap<String, CacheEntry<T>>) {
+        if (cache.size <= MAX_CACHE_ENTRIES) return
+        cache.entries.removeIf { it.value.isExpired() }
+        if (cache.size > MAX_CACHE_ENTRIES) {
+            val excess = cache.size - MAX_CACHE_ENTRIES
+            cache.entries
+                .sortedBy { it.value.timestampMillis }
+                .take(excess)
+                .forEach { cache.remove(it.key, it.value) }
+        }
+    }
 
     // LazyThreadSafetyMode.SYNCHRONIZED (default) — required: concurrent sign() calls race to initialise this credential
     private val azureCredential: com.azure.core.credential.TokenCredential by lazy {
@@ -354,7 +370,7 @@ class AzureKeyManagementService(
                 //      putIfAbsent returns their entry and we discard the extra fetch; only one
                 //      value is ever visible in the map, so there is no inconsistency.
                 val keyAlgorithm =
-                    keyAlgorithmCache[resolvedKeyId] ?: run {
+                    keyAlgorithmCache[resolvedKeyId]?.value ?: run {
                         val keyVaultKey = runInterruptible { keyClient.getKey(resolvedKeyId) }
                         val keyType = keyVaultKey.keyType
                         val curveName = keyVaultKey.key?.curveName
@@ -380,7 +396,10 @@ class AzureKeyManagementService(
                             AlgorithmMapping.parseAlgorithmFromKeyType(keyType, curveName, keySize)
                                 ?: throw IllegalStateException("Cannot determine key algorithm for key: ${keyId.value}")
                         // putIfAbsent is atomic: if another thread already stored a value we use theirs.
-                        keyAlgorithmCache.putIfAbsent(resolvedKeyId, resolved) ?: resolved
+                        val entry = CacheEntry.permanent(resolved)
+                        val winner = (keyAlgorithmCache.putIfAbsent(resolvedKeyId, entry) ?: entry).value
+                        evictCacheIfNeeded(keyAlgorithmCache)
+                        winner
                     }
 
                 val signingAlgorithm = algorithm ?: keyAlgorithm
@@ -408,7 +427,7 @@ class AzureKeyManagementService(
                 //   is performed to force the next sign() to build a fresh client.
                 val cacheKey = "${config.vaultUrl}/$resolvedKeyId"
                 val cryptographyClient =
-                    cryptoClientCache[cacheKey] ?: run {
+                    cryptoClientCache[cacheKey]?.value ?: run {
                         val client =
                             runInterruptible {
                                 CryptographyClientBuilder()
@@ -419,7 +438,10 @@ class AzureKeyManagementService(
                                         if (config.endpointOverride != null) disableChallengeResourceVerification()
                                     }.buildClient()
                             }
-                        cryptoClientCache.putIfAbsent(cacheKey, client) ?: client
+                        val entry = CacheEntry.permanent(client)
+                        val winner = (cryptoClientCache.putIfAbsent(cacheKey, entry) ?: entry).value
+                        evictCacheIfNeeded(cryptoClientCache)
+                        winner
                     }
 
                 val digest = prehashForAzure(data, azureSignatureAlgorithm)

@@ -31,6 +31,8 @@ bin/
 
 # Logs
 *.log
+hs_err_pid*.log
+replay_pid*.log
 
 # Temporary files
 compile-error*.txt

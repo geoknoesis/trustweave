@@ -38,6 +38,34 @@ import org.trustweave.credential.schema.SchemaValidator
  * - Recursive nested object validation
  */
 internal class JsonSchemaValidator : SchemaValidator {
+    companion object {
+        private const val MAX_PATTERN_CACHE_ENTRIES = 128
+        private const val MAX_PATTERN_LENGTH = 256
+        private const val MAX_DEPTH = 64
+
+        private val EMAIL_REGEX = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
+        private val URI_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+\\-.]*:.*")
+        private val DATE_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
+        private val DATE_TIME_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}T.*")
+        private val UUID_REGEX = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+        private val patternCache =
+            object : LinkedHashMap<String, Regex>(16, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Regex>?): Boolean =
+                    size > MAX_PATTERN_CACHE_ENTRIES
+            }
+
+        private fun compilePattern(pattern: String): Regex {
+            synchronized(patternCache) {
+                patternCache[pattern]?.let { return it }
+            }
+            val compiled = Regex(pattern)
+            return synchronized(patternCache) {
+                patternCache.getOrPut(pattern) { compiled }
+            }
+        }
+    }
+
     override val schemaFormat = SchemaFormat.JSON_SCHEMA
 
     override suspend fun validate(
@@ -80,7 +108,11 @@ internal class JsonSchemaValidator : SchemaValidator {
         value: JsonElement,
         schema: JsonObject,
         path: String,
+        depth: Int = 0,
     ): List<SchemaValidationError> {
+        if (depth > MAX_DEPTH) {
+            return listOf(err(path, "Maximum validation recursion depth ($MAX_DEPTH) exceeded", "max_depth_exceeded"))
+        }
         val errors = mutableListOf<SchemaValidationError>()
 
         // const
@@ -106,12 +138,12 @@ internal class JsonSchemaValidator : SchemaValidator {
         }
 
         // Composition keywords
-        errors.addAll(validateComposition(value, schema, path))
+        errors.addAll(validateComposition(value, schema, path, depth))
 
         // Type-specific validation
         when (value) {
-            is JsonObject -> errors.addAll(validateObject(value, schema, path))
-            is JsonArray -> errors.addAll(validateArray(value, schema, path))
+            is JsonObject -> errors.addAll(validateObject(value, schema, path, depth))
+            is JsonArray -> errors.addAll(validateArray(value, schema, path, depth))
             is JsonPrimitive -> errors.addAll(validatePrimitive(value, schema, path))
         }
 
@@ -122,7 +154,11 @@ internal class JsonSchemaValidator : SchemaValidator {
         obj: JsonObject,
         schema: JsonObject,
         path: String,
+        depth: Int = 0,
     ): List<SchemaValidationError> {
+        if (depth > MAX_DEPTH) {
+            return listOf(err(path, "Maximum validation recursion depth ($MAX_DEPTH) exceeded", "max_depth_exceeded"))
+        }
         val errors = mutableListOf<SchemaValidationError>()
         val properties = schema["properties"]?.jsonObject
         val required = schema["required"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
@@ -145,7 +181,7 @@ internal class JsonSchemaValidator : SchemaValidator {
         for ((key, value) in obj.entries) {
             val propSchema = properties?.get(key)?.jsonObject
             if (propSchema != null) {
-                errors.addAll(validateValue(value, propSchema, "$path/$key"))
+                errors.addAll(validateValue(value, propSchema, "$path/$key", depth + 1))
             } else if (forbidsAdditional) {
                 errors.add(err("$path/$key", "Additional property '$key' is not allowed", "additional_properties"))
             }
@@ -166,7 +202,11 @@ internal class JsonSchemaValidator : SchemaValidator {
         arr: JsonArray,
         schema: JsonObject,
         path: String,
+        depth: Int = 0,
     ): List<SchemaValidationError> {
+        if (depth > MAX_DEPTH) {
+            return listOf(err(path, "Maximum validation recursion depth ($MAX_DEPTH) exceeded", "max_depth_exceeded"))
+        }
         val errors = mutableListOf<SchemaValidationError>()
 
         schema["minItems"]?.jsonPrimitive?.intOrNull?.let { min ->
@@ -179,7 +219,7 @@ internal class JsonSchemaValidator : SchemaValidator {
         val itemsSchema = schema["items"]?.jsonObject
         if (itemsSchema != null) {
             arr.forEachIndexed { index, item ->
-                errors.addAll(validateValue(item, itemsSchema, "$path/$index"))
+                errors.addAll(validateValue(item, itemsSchema, "$path/$index", depth + 1))
             }
         }
 
@@ -210,8 +250,25 @@ internal class JsonSchemaValidator : SchemaValidator {
                 if (str.length > max) errors.add(err(path, "String length must be <= $max", "max_length"))
             }
             schema["pattern"]?.jsonPrimitive?.contentOrNull?.let { pattern ->
-                if (!Regex(pattern).containsMatchIn(str)) {
-                    errors.add(err(path, "String does not match pattern: $pattern", "pattern"))
+                if (pattern.length > MAX_PATTERN_LENGTH) {
+                    errors.add(
+                        err(
+                            path,
+                            "Schema pattern exceeds maximum allowed length of $MAX_PATTERN_LENGTH characters",
+                            "pattern_too_long",
+                        ),
+                    )
+                } else {
+                    val regex =
+                        try {
+                            compilePattern(pattern)
+                        } catch (e: java.util.regex.PatternSyntaxException) {
+                            errors.add(err(path, "Invalid regex pattern '$pattern': ${e.description}", "invalid_pattern"))
+                            null
+                        }
+                    if (regex != null && !regex.containsMatchIn(str)) {
+                        errors.add(err(path, "String does not match pattern: $pattern", "pattern"))
+                    }
                 }
             }
             schema["format"]?.jsonPrimitive?.contentOrNull?.let { format ->
@@ -247,27 +304,28 @@ internal class JsonSchemaValidator : SchemaValidator {
         value: JsonElement,
         schema: JsonObject,
         path: String,
+        depth: Int = 0,
     ): List<SchemaValidationError> {
         val errors = mutableListOf<SchemaValidationError>()
 
         schema["allOf"]?.jsonArray?.let { schemas ->
             for (s in schemas) {
-                errors.addAll(validateValue(value, s.jsonObject, path))
+                errors.addAll(validateValue(value, s.jsonObject, path, depth + 1))
             }
         }
 
         schema["anyOf"]?.jsonArray?.let { schemas ->
-            val allInvalid = schemas.all { s -> validateValue(value, s.jsonObject, path).isNotEmpty() }
+            val allInvalid = schemas.all { s -> validateValue(value, s.jsonObject, path, depth + 1).isNotEmpty() }
             if (allInvalid) errors.add(err(path, "Value must match at least one of anyOf schemas", "any_of"))
         }
 
         schema["oneOf"]?.jsonArray?.let { schemas ->
-            val matchCount = schemas.count { s -> validateValue(value, s.jsonObject, path).isEmpty() }
+            val matchCount = schemas.count { s -> validateValue(value, s.jsonObject, path, depth + 1).isEmpty() }
             if (matchCount != 1) errors.add(err(path, "Value must match exactly one of oneOf schemas (matched $matchCount)", "one_of"))
         }
 
         schema["not"]?.jsonObject?.let { notSchema ->
-            if (validateValue(value, notSchema, path).isEmpty()) {
+            if (validateValue(value, notSchema, path, depth + 1).isEmpty()) {
                 errors.add(err(path, "Value must NOT match the 'not' schema", "not"))
             }
         }
@@ -283,23 +341,23 @@ internal class JsonSchemaValidator : SchemaValidator {
         val errors = mutableListOf<SchemaValidationError>()
         when (format) {
             "email" ->
-                if (!str.matches(Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"))) {
+                if (!str.matches(EMAIL_REGEX)) {
                     errors.add(err(path, "Value must be a valid email address", "format_email"))
                 }
             "uri", "iri" ->
-                if (!str.matches(Regex("^[a-zA-Z][a-zA-Z0-9+\\-.]*:.*"))) {
+                if (!str.matches(URI_REGEX)) {
                     errors.add(err(path, "Value must be a valid URI", "format_uri"))
                 }
             "date" ->
-                if (!str.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$"))) {
+                if (!str.matches(DATE_REGEX)) {
                     errors.add(err(path, "Value must be a valid date (YYYY-MM-DD)", "format_date"))
                 }
             "date-time" ->
-                if (!str.matches(Regex("^\\d{4}-\\d{2}-\\d{2}T.*"))) {
+                if (!str.matches(DATE_TIME_REGEX)) {
                     errors.add(err(path, "Value must be a valid date-time (ISO 8601)", "format_date_time"))
                 }
             "uuid" ->
-                if (!str.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))) {
+                if (!str.matches(UUID_REGEX)) {
                     errors.add(err(path, "Value must be a valid UUID", "format_uuid"))
                 }
         }

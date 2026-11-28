@@ -79,6 +79,9 @@ class AwsKeyManagementService(
          * Default pending window for key deletion (30 days).
          */
         const val DEFAULT_PENDING_WINDOW_DAYS = 30
+
+        /** Maximum number of entries kept in [keyMetadataCache] to prevent unbounded memory growth. */
+        const val MAX_METADATA_CACHE_ENTRIES = 1024
     }
 
     private val logger = LoggerFactory.getLogger(AwsKeyManagementService::class.java)
@@ -137,10 +140,26 @@ class AwsKeyManagementService(
         // putIfAbsent ensures a concurrent invalidateCache().remove() always wins over a
         // delayed re-insert from a racing fetch.  If the entry is already present (another
         // thread populated it first) we discard our copy and let the winner stand.
+        if (cacheEntry != null) {
+            keyMetadataCache.remove(resolvedKeyId, cacheEntry)
+        }
         keyMetadataCache.putIfAbsent(resolvedKeyId, cacheEntryNew)
+        evictMetadataCacheIfNeeded()
 
         logger.debug("Cached key metadata: keyId={}, ttlSeconds={}", resolvedKeyId, ttlSeconds)
         return keyMetadata
+    }
+
+    private fun evictMetadataCacheIfNeeded() {
+        if (keyMetadataCache.size <= MAX_METADATA_CACHE_ENTRIES) return
+        keyMetadataCache.entries.removeIf { it.value.isExpired() }
+        if (keyMetadataCache.size > MAX_METADATA_CACHE_ENTRIES) {
+            val excess = keyMetadataCache.size - MAX_METADATA_CACHE_ENTRIES
+            keyMetadataCache.entries
+                .sortedBy { it.value.timestampMillis }
+                .take(excess)
+                .forEach { keyMetadataCache.remove(it.key, it.value) }
+        }
     }
 
     /**

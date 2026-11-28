@@ -22,7 +22,9 @@ internal class DefaultEd25519SignatureVerificationAdapter : SignatureVerificatio
         verificationMethod: VerificationMethod,
         proofType: String,
     ): Boolean {
-        if (proofType != CredentialConstants.ProofTypes.ED25519_SIGNATURE_2020) {
+        if (proofType != CredentialConstants.ProofTypes.ED25519_SIGNATURE_2020 &&
+            proofType != CredentialConstants.ProofTypes.BBS_2023
+        ) {
             logger.warn("Unsupported proof type: {}", proofType)
             return false
         }

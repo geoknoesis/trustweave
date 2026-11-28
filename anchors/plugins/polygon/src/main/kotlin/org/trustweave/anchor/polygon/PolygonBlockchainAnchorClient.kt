@@ -35,8 +35,7 @@ class PolygonBlockchainAnchorClient(
         const val MAINNET = "eip155:137"  // Polygon mainnet
         const val AMOY = "eip155:80002"   // Amoy testnet (Mumbai's 80001 was decommissioned in 2024)
 
-        // Network RPC endpoints
-        private const val MAINNET_RPC_URL = "https://polygon-rpc.com"
+        // Network RPC endpoints (mainnet requires an explicit rpcUrl — never default to a shared public endpoint)
         private const val AMOY_RPC_URL = "https://rpc-amoy.polygon.technology"
 
         private fun resolveChain(chainId: String): EvmChainConfig {
@@ -50,7 +49,7 @@ class PolygonBlockchainAnchorClient(
             return when (chainId) {
                 MAINNET -> EvmChainConfig(
                     numericChainId = 137L,
-                    defaultRpcUrl = MAINNET_RPC_URL,
+                    defaultRpcUrl = EvmChainConfig.NO_DEFAULT_RPC_URL,
                     blockchainName = "Polygon",
                     networkName = "polygon-mainnet"
                 )

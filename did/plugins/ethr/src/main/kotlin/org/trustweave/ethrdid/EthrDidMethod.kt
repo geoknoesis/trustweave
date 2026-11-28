@@ -117,6 +117,10 @@ class EthrDidMethod(
      */
     override suspend fun findDocumentTxHash(did: String): String? = didToTxHash[did]
 
+    override fun onEvict(id: String) {
+        didToTxHash.remove(id)
+    }
+
     override suspend fun createDid(options: DidCreationOptions): DidDocument =
         withContext(Dispatchers.IO) {
             try {

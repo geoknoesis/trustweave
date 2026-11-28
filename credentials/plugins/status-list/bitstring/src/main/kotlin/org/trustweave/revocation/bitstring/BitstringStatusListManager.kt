@@ -20,6 +20,7 @@ import org.trustweave.credential.model.StatusPurpose
 import org.trustweave.credential.model.vc.CredentialSubject
 import org.trustweave.credential.model.vc.Issuer
 import org.trustweave.credential.model.vc.VerifiableCredential
+import org.trustweave.credential.proof.KMS_KEY_ID_OPTION
 import org.trustweave.credential.proof.ProofOptions
 import org.trustweave.credential.requests.IssuanceRequest
 import org.trustweave.credential.revocation.CredentialRevocationManager
@@ -126,7 +127,25 @@ class BitstringStatusListManager(
      * fresh credential regardless of this value; [kotlin.time.Duration.ZERO] disables the reuse.
      */
     private val signedStatusListCacheTtl: kotlin.time.Duration = DEFAULT_SIGNED_CACHE_TTL,
+    /**
+     * Optional explicit KMS key ID to use when signing status list VCs, for DID methods
+     * (such as `did:key` backed by Vault Transit) where the KMS key ID differs from the
+     * verification method fragment in [issuerKeyId].
+     */
+    private val kmsKeyId: String? = null,
 ) : CredentialRevocationManager {
+    /** Binary-compatible constructor from before [kmsKeyId] existed. */
+    constructor(
+        dataSource: DataSource,
+        kms: KeyManagementService,
+        issuerDid: String,
+        bitsPerEntry: Int,
+        proofEngine: ProofEngine?,
+        issuerKeyId: VerificationMethodId?,
+        baseUrl: String?,
+        remoteStatusLists: RemoteStatusListResolver?,
+        signedStatusListCacheTtl: kotlin.time.Duration,
+    ) : this(dataSource, kms, issuerDid, bitsPerEntry, proofEngine, issuerKeyId, baseUrl, remoteStatusLists, signedStatusListCacheTtl, null)
     /** Binary-compatible constructor from before [signedStatusListCacheTtl] existed. */
     constructor(
         dataSource: DataSource,
@@ -495,16 +514,22 @@ class BitstringStatusListManager(
                             ),
                     )
 
-            checkStatusByIndex(statusListId, index)
+            checkStatusByIndexInternal(statusListId, index, expectedPurpose = credentialStatus.statusPurpose)
         }
 
     override suspend fun checkStatusByIndex(
         statusListId: StatusListId,
         index: Int,
+    ): RevocationStatus = checkStatusByIndexInternal(statusListId, index, expectedPurpose = null)
+
+    private suspend fun checkStatusByIndexInternal(
+        statusListId: StatusListId,
+        index: Int,
+        expectedPurpose: StatusPurpose?,
     ): RevocationStatus =
         withContext(Dispatchers.IO) {
             if (remoteStatusLists != null && isRemoteCandidate(statusListId)) {
-                return@withContext checkRemote(statusListId, index, expectedIssuer = null, entryPurpose = null)
+                return@withContext checkRemote(statusListId, index, expectedIssuer = null, entryPurpose = expectedPurpose)
             }
             val row =
                 loadStatusListRow(statusListId.toString())
@@ -512,8 +537,18 @@ class BitstringStatusListManager(
 
             requireIndexInRange(index, row, statusListId)
 
-            val bitSet = decodeBitSet(row.encodedList)
+            val bitSet = decodeBitSet(row.encodedList, row.size)
             val purpose = parsePurpose(row.purpose)
+
+            if (row.bitsPerEntry == 1 && expectedPurpose != null && expectedPurpose != purpose) {
+                throw TrustWeaveException.InvalidState(
+                    code = "STATUS_PURPOSE_MISMATCH",
+                    message =
+                        "Credential status entry purpose ${expectedPurpose.stringValue} does not match the " +
+                            "status list purpose ${purpose.stringValue}; failing closed",
+                    context = mapOf("statusListId" to statusListId.toString()),
+                )
+            }
 
             val (revoked, suspended) =
                 when {
@@ -666,7 +701,7 @@ class BitstringStatusListManager(
                 loadStatusListRow(statusListId.toString())
                     ?: return@withContext credentialIds.associateWith { false }
 
-            if (parsePurpose(row.purpose) != StatusPurpose.REVOCATION) {
+            if (row.bitsPerEntry == 1 && parsePurpose(row.purpose) != StatusPurpose.REVOCATION) {
                 return@withContext credentialIds.associateWith { false }
             }
 
@@ -679,7 +714,7 @@ class BitstringStatusListManager(
                     // size would truncate a concurrently expanded tail region.
                     val locked = lockAndReadStatusList(statusListId.toString(), conn)
                     val lockedRow = row.copy(size = locked.size, encodedList = locked.encodedList)
-                    val bitSet = decodeBitSet(locked.encodedList)
+                    val bitSet = decodeBitSet(locked.encodedList, locked.size)
                     val results = mutableMapOf<String, Boolean>()
 
                     for (credentialId in credentialIds) {
@@ -755,7 +790,7 @@ class BitstringStatusListManager(
                 // update be silently overwritten (lost update), and re-encoding at a stale
                 // size would truncate a concurrently expanded tail region.
                 val locked = lockAndReadStatusList(statusListId.toString(), conn)
-                val bitSet = decodeBitSet(locked.encodedList)
+                val bitSet = decodeBitSet(locked.encodedList, locked.size)
 
                 for (update in updates) {
                     if (update.revoked != null || update.suspended != null) {
@@ -818,7 +853,7 @@ class BitstringStatusListManager(
                         }
                 }
 
-            val bitSet = decodeBitSet(row.encodedList)
+            val bitSet = decodeBitSet(row.encodedList, row.size)
             val purpose = parsePurpose(row.purpose)
             val totalCapacity = if (row.bitsPerEntry == 2) row.size / 2 else row.size
 
@@ -930,6 +965,7 @@ class BitstringStatusListManager(
                             }
                     conn.commit()
                     localListMembership.remove(id)
+                    synchronized(signedCache) { signedCache.remove(id) }
                     deleted
                 } catch (cancelled: CancellationException) {
                     runCatching { conn.rollback() }
@@ -962,6 +998,9 @@ class BitstringStatusListManager(
         statusListId: StatusListId,
         additionalSize: Int,
     ) = withContext(Dispatchers.IO) {
+        require(additionalSize > 0) {
+            "additionalSize must be positive, got $additionalSize"
+        }
         if (loadStatusListRow(statusListId.toString()) == null) {
             throw IllegalArgumentException("Status list not found: $statusListId")
         }
@@ -974,8 +1013,12 @@ class BitstringStatusListManager(
                 // bits set by a concurrent writer (lost update), and a stale size would
                 // undo a concurrent expansion committed after the existence check above.
                 val locked = lockAndReadStatusList(statusListId.toString(), conn)
-                val currentBitSet = decodeBitSet(locked.encodedList)
+                val currentBitSet = decodeBitSet(locked.encodedList, locked.size)
                 val currentSize = locked.size
+
+                require(additionalSize <= Int.MAX_VALUE - currentSize) {
+                    "Expanding status list $statusListId of size $currentSize by $additionalSize exceeds Int.MAX_VALUE"
+                }
 
                 val newSize = currentSize + additionalSize
                 val newBitSet = BitSet(newSize)
@@ -1030,6 +1073,7 @@ class BitstringStatusListManager(
     private class SignedCacheEntry(
         val encodedList: String,
         val issuerDid: String,
+        val purpose: String,
         val credential: VerifiableCredential,
         val signedAt: Instant,
     )
@@ -1073,12 +1117,13 @@ class BitstringStatusListManager(
                 )
             }
 
-            // The same bits under the same issuer, signed recently enough: serve what was signed.
+            // The same bits under the same issuer and purpose, signed recently enough: serve what was signed.
             if (signedStatusListCacheTtl.isPositive()) {
                 val cached = synchronized(signedCache) { signedCache[statusListId.toString()] }
                 if (cached != null &&
                     cached.encodedList == row.encodedList &&
                     cached.issuerDid == row.issuerDid &&
+                    cached.purpose == row.purpose &&
                     Clock.System.now() - cached.signedAt < signedStatusListCacheTtl
                 ) {
                     return@withContext cached.credential
@@ -1128,9 +1173,10 @@ class BitstringStatusListManager(
                     proofOptions =
                         ProofOptions(
                             additionalOptions =
-                                mapOf(
-                                    JsonLdContexts.CONTEXTS_PROOF_OPTION to listOf(VC_2_0_CONTEXT),
-                                ),
+                                buildMap {
+                                    put(JsonLdContexts.CONTEXTS_PROOF_OPTION, listOf(VC_2_0_CONTEXT))
+                                    kmsKeyId?.takeIf { it.isNotBlank() }?.let { put(KMS_KEY_ID_OPTION, it) }
+                                },
                         ),
                 )
 
@@ -1172,7 +1218,7 @@ class BitstringStatusListManager(
             if (signedStatusListCacheTtl.isPositive()) {
                 synchronized(signedCache) {
                     signedCache[statusListId.toString()] =
-                        SignedCacheEntry(row.encodedList, row.issuerDid, signedVc, Clock.System.now())
+                        SignedCacheEntry(row.encodedList, row.issuerDid, row.purpose, signedVc, Clock.System.now())
                 }
             }
 
@@ -1211,7 +1257,7 @@ class BitstringStatusListManager(
                 val lockedRow = row.copy(size = locked.size, encodedList = locked.encodedList)
                 val entryIndex = getOrAssignIndex(credentialId, statusListId, lockedRow, conn)
                 requireIndexInRange(entryIndex, lockedRow, StatusListId(statusListId))
-                val bitSet = decodeBitSet(locked.encodedList)
+                val bitSet = decodeBitSet(locked.encodedList, locked.size)
                 markTouched(conn, statusListId, entryIndex)
 
                 if (row.bitsPerEntry == 2) {
@@ -1330,7 +1376,7 @@ class BitstringStatusListManager(
                         conn.rollback()
                         return@withContext false
                     }
-                    val bits = decodeBitSet(locked.encodedList)
+                    val bits = decodeBitSet(locked.encodedList, locked.size)
                     val anySet = (0 until row.bitsPerEntry).any { bits.get(index * row.bitsPerEntry + it) }
                     if (anySet) {
                         conn.rollback()
@@ -1628,7 +1674,10 @@ class BitstringStatusListManager(
      * `STATUS_LIST_LEGACY_FORMAT`); a raw GZIP payload base64url-encodes to
      * `H4s...`, so the prefix detection is unambiguous.
      */
-    private suspend fun decodeBitSet(encoded: String): BitSet {
+    private suspend fun decodeBitSet(
+        encoded: String,
+        expectedSizeBits: Int = MIN_STATUS_LIST_SIZE_BITS,
+    ): BitSet {
         if (!encoded.startsWith(MULTIBASE_BASE64URL_NO_PAD_PREFIX)) {
             throw TrustWeaveException.InvalidState(
                 code = "STATUS_LIST_LEGACY_FORMAT",
@@ -1643,10 +1692,25 @@ class BitstringStatusListManager(
         }
         val payload = encoded.substring(MULTIBASE_BASE64URL_NO_PAD_PREFIX.length)
         val gzipped = Base64.getUrlDecoder().decode(payload)
+        val maxDecodedBytes =
+            maxOf(
+                ((expectedSizeBits.coerceAtLeast(0).toLong() + 7L) / 8L)
+                    .coerceAtMost(Int.MAX_VALUE.toLong())
+                    .toInt(),
+                RemoteStatusListResolver.DEFAULT_MAX_DECODED_BYTES,
+            )
         val bytes =
-            java.util.zip
-                .GZIPInputStream(gzipped.inputStream())
-                .use { it.readBytes() }
+            try {
+                java.util.zip
+                    .GZIPInputStream(gzipped.inputStream())
+                    .use { HttpsStatusListCredentialFetcher.readCapped(it, maxDecodedBytes) }
+            } catch (e: IllegalStateException) {
+                throw TrustWeaveException.InvalidState(
+                    code = "STATUS_LIST_TOO_LARGE",
+                    message = "Stored encodedList exceeds $maxDecodedBytes decoded bytes; failing closed",
+                    cause = e,
+                )
+            }
         val bitSet = BitSet(bytes.size * 8)
         // Same stride as encodeBitSet, counted in bits so both directions probe at the same rate.
         for (i in bytes.indices) {
@@ -1805,8 +1869,11 @@ class BitstringStatusListManager(
         try {
             StatusPurpose.valueOf(value.uppercase())
         } catch (e: IllegalArgumentException) {
-            logger.warn("Unknown status purpose '{}' in stored status list; defaulting to REVOCATION", value)
-            StatusPurpose.REVOCATION
+            throw TrustWeaveException.InvalidState(
+                code = "STATUS_LIST_MALFORMED",
+                message = "Unknown status purpose '$value' in stored status list; failing closed",
+                cause = e,
+            )
         }
 
     private fun countBits(

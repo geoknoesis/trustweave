@@ -9,6 +9,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import okhttp3.Call
 import okhttp3.Callback
@@ -502,6 +503,23 @@ class RemoteStatusListResolver(
         val claims = credential.credentialSubject.claims
         if ((claims["type"] as? JsonPrimitive)?.content != "BitstringStatusList") {
             throw failure("STATUS_LIST_MALFORMED", "credentialSubject.type of $url is not BitstringStatusList", url)
+        }
+        val statusSize =
+            claims["statusSize"]?.let { element ->
+                val size =
+                    (element as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+                        ?: throw failure("STATUS_LIST_MALFORMED", "status list $url has invalid statusSize", url)
+                if (size <= 0) {
+                    throw failure("STATUS_LIST_MALFORMED", "status list $url has non-positive statusSize $size", url)
+                }
+                size
+            } ?: 1
+        if (statusSize != 1) {
+            throw failure(
+                "STATUS_LIST_UNSUPPORTED_STATUS_SIZE",
+                "status list $url declares statusSize=$statusSize; only 1-bit status entries (statusSize=1) are supported",
+                url,
+            )
         }
         val purpose = parsePurpose(claims["statusPurpose"], url)
         val encoded =

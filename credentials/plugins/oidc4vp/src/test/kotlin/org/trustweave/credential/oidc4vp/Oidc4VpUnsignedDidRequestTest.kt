@@ -48,7 +48,7 @@ class Oidc4VpUnsignedDidRequestTest {
         put("nonce", "n")
     }.toString()
 
-    private fun url(clientId: String) = "openid4vp://authorize?client_id=$clientId&request_uri=${server.url("/request")}"
+    private fun url(clientId: String) = "openid4vp://authorize?client_id=$clientId&request_uri=http://127.0.0.1:${server.port}/request"
 
     @Test
     fun `unsigned JSON request for a DID client_id in the URL is refused`() =

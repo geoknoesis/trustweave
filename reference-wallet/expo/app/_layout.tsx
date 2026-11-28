@@ -18,7 +18,9 @@ function WalletShell() {
   const router = useRouter()
   const lastHandledRef = useRef<{ url: string; at: number } | null>(null)
   const wasBackgroundedRef = useRef(false)
-  const [appState, setAppState] = useState<AppStateStatus>(AppState.currentState)
+  const [appState, setAppState] = useState<AppStateStatus>(
+    (AppState.currentState as AppStateStatus | null | undefined) ?? 'active',
+  )
   const [isLocked, setIsLocked] = useState(false)
   const [lockLabel, setLockLabel] = useState('Biometrics')
 
@@ -47,7 +49,7 @@ function WalletShell() {
 
   // OS deep-link handler (allows re-tapping the same link after a 1.5s debounce window).
   useEffect(() => {
-    const handleIncomingUrl = (url: string | null) => {
+    const handleIncomingUrl = (url: string | null | undefined) => {
       if (!url) return
       const now = Date.now()
       if (
@@ -158,7 +160,11 @@ export default function RootLayout() {
 const s = StyleSheet.create({
   root: { flex: 1 },
   privacyCurtain: {
-    ...StyleSheet.absoluteFillObject,
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 12,

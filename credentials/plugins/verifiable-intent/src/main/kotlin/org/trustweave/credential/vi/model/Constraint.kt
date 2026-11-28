@@ -180,6 +180,8 @@ public sealed class Constraint {
     }
 }
 
+private val CURRENCY_CODE_REGEX = Regex("[A-Z]{3}")
+
 /**
  * An `amount_range` whose declared bounds cannot be read is not an amount range - the ceiling the
  * issuer signed would silently stop binding.
@@ -189,7 +191,7 @@ private fun parseAmountRange(
     type: String,
 ): Constraint {
     val currency = obj.string("currency")
-    if (currency == null || !Regex("[A-Z]{3}").matches(currency)) {
+    if (currency == null || !CURRENCY_CODE_REGEX.matches(currency)) {
         return Constraint.Malformed(obj, type, "currency must be an uppercase three-letter string")
     }
     val unreadable = obj.unreadableBound("min") ?: obj.unreadableBound("max")
@@ -211,7 +213,7 @@ private fun parseBudget(
     type: String,
 ): Constraint {
     val currency = obj.string("currency")
-    if (currency == null || !Regex("[A-Z]{3}").matches(currency)) {
+    if (currency == null || !CURRENCY_CODE_REGEX.matches(currency)) {
         return Constraint.Malformed(obj, type, "currency must be an uppercase three-letter string")
     }
     val unreadable = obj.unreadableBound("min") ?: obj.unreadableBound("max")

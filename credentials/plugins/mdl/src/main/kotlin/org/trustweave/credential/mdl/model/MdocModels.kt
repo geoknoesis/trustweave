@@ -43,6 +43,7 @@ data class IssuerSignedItem(
     val random: ByteArray, // 16-byte random salt
     val elementIdentifier: String, // claim name, e.g. "family_name"
     val elementValue: Any, // claim value (String, Int, Boolean, ByteArray, etc.)
+    val rawItemBytes: ByteArray? = null, // original Tag-24 wire bytes preserved on decode for digest verification
 ) {
     override fun equals(other: Any?): Boolean =
         other is IssuerSignedItem &&

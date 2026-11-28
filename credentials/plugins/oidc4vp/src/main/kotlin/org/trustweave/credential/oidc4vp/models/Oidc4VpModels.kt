@@ -72,29 +72,37 @@ data class DcqlCredentialSetQuery(
 )
 
 /**
- * Client ID scheme for OID4VP v1.0 §5.7.
+ * Client ID scheme / prefix for OID4VP v1.0 §5.9 (and draft `client_id_scheme`).
  */
 enum class ClientIdScheme {
     PRE_REGISTERED,
     REDIRECT_URI,
     ENTITY_ID,
+    OPENID_FEDERATION,
     DID,
+    DECENTRALIZED_IDENTIFIER,
     X509_SAN_DNS,
     X509_SAN_URI,
+    X509_HASH,
+    ORIGIN,
     VERIFIER_ATTESTATION,
     ;
 
     companion object {
         fun fromString(value: String): ClientIdScheme =
             when (value.lowercase()) {
-                "pre-registered" -> PRE_REGISTERED
+                "pre-registered", "pre_registered" -> PRE_REGISTERED
                 "redirect_uri" -> REDIRECT_URI
                 "entity_id" -> ENTITY_ID
+                "openid_federation" -> OPENID_FEDERATION
                 "did" -> DID
+                "decentralized_identifier" -> DECENTRALIZED_IDENTIFIER
                 "x509_san_dns" -> X509_SAN_DNS
                 "x509_san_uri" -> X509_SAN_URI
+                "x509_hash" -> X509_HASH
+                "origin" -> ORIGIN
                 "verifier_attestation" -> VERIFIER_ATTESTATION
-                else -> PRE_REGISTERED
+                else -> throw IllegalArgumentException("Unsupported OID4VP client_id_scheme: '$value'")
             }
     }
 }

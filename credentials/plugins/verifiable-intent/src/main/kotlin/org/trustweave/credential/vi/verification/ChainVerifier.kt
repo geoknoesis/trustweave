@@ -28,6 +28,7 @@ import org.trustweave.credential.vi.model.Vct
  */
 internal object ChainVerifier {
     private const val MAX_L3_LIFETIME_SECONDS = 3600L
+    private val CURRENCY_CODE_REGEX = Regex("[A-Z]{3}")
 
     /**
      * @param l2RoutedForPayment the exact L2 selective presentation the L3a `sd_hash` binds to
@@ -572,7 +573,7 @@ internal object ChainVerifier {
         val pa = m["payment_amount"] as? JsonObject ?: return "$label missing payment_amount"
         // Schema checks must apply even in immediate mode or without an amount_range constraint.
         val currency = (pa["currency"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-        if (currency == null || !Regex("[A-Z]{3}").matches(currency)) {
+        if (currency == null || !CURRENCY_CODE_REGEX.matches(currency)) {
             return "$label payment_amount currency must be an uppercase three-letter string"
         }
         val amount = (pa["amount"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull

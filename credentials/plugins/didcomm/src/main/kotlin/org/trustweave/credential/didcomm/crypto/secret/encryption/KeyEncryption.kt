@@ -17,6 +17,10 @@ import javax.crypto.spec.SecretKeySpec
 class KeyEncryption(
     private val masterKey: ByteArray, // Derived from user password/master key
 ) {
+    companion object {
+        private val secureRandom = SecureRandom()
+    }
+
     private val algorithm = "AES/GCM/NoPadding"
     private val keyLength = 256
     private val ivLength = 12 // 96 bits for GCM
@@ -41,7 +45,7 @@ class KeyEncryption(
     ): EncryptedData {
         val iv =
             ByteArray(ivLength).apply {
-                SecureRandom().nextBytes(this)
+                secureRandom.nextBytes(this)
             }
 
         val secretKey = SecretKeySpec(masterKey, "AES")
@@ -120,6 +124,8 @@ data class EncryptedData(
  * Recommended iterations: 210,000+ for production (OWASP guidance for PBKDF2-HMAC-SHA256).
  */
 object MasterKeyDerivation {
+    private val secureRandom = SecureRandom()
+
     /**
      * Derives a master key from a password.
      *
@@ -153,7 +159,7 @@ object MasterKeyDerivation {
      */
     fun generateSalt(length: Int = 16): ByteArray {
         val salt = ByteArray(length)
-        SecureRandom().nextBytes(salt)
+        secureRandom.nextBytes(salt)
         return salt
     }
 }

@@ -1,5 +1,10 @@
 package org.trustweave.credential.internal
 
+import com.nimbusds.jose.JWSAlgorithm
+import com.nimbusds.jose.crypto.ECDSAVerifier
+import com.nimbusds.jose.jwk.Curve
+import com.nimbusds.jose.jwk.ECKey
+import com.nimbusds.jose.util.Base64URL
 import com.nimbusds.jwt.SignedJWT
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonArray
@@ -8,6 +13,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import org.slf4j.LoggerFactory
 import org.trustweave.core.identifiers.Iri
+import org.trustweave.core.identifiers.KeyId
 import org.trustweave.credential.format.ProofSuiteId
 import org.trustweave.credential.model.vc.CredentialProof
 import org.trustweave.credential.model.vc.VerifiablePresentation
@@ -16,6 +22,8 @@ import org.trustweave.credential.proof.internal.engines.ProofEngineUtils
 import org.trustweave.credential.requests.VerificationOptions
 import org.trustweave.credential.results.VerificationResult
 import org.trustweave.credential.spi.proof.ProofEngine
+import org.trustweave.did.identifiers.Did
+import org.trustweave.did.identifiers.VerificationMethodId
 import org.trustweave.did.model.VerificationMethod
 import org.trustweave.did.resolver.DidResolver
 import java.util.Base64
@@ -242,9 +250,19 @@ internal object PresentationVerification {
             return false
         }
 
-        // Only support Ed25519Signature2020 for now
-        if (proof.type != CredentialConstants.ProofTypes.ED25519_SIGNATURE_2020) {
-            return false
+        // Support Ed25519Signature2020 and W3C Data Integrity 1.0 (DataIntegrityProof / eddsa-rdfc-2022)
+        when (proof.type) {
+            CredentialConstants.ProofTypes.ED25519_SIGNATURE_2020 -> {}
+            CredentialConstants.ProofTypes.BBS_2023 -> {
+                val cryptosuite =
+                    (proof.additionalProperties["cryptosuite"] as? JsonPrimitive)
+                        ?.takeIf { it.isString }
+                        ?.content
+                if (cryptosuite != "eddsa-rdfc-2022") {
+                    return false
+                }
+            }
+            else -> return false
         }
 
         val payload =
@@ -402,13 +420,6 @@ internal object PresentationVerification {
                 )
 
         val holderIri = presentation.holder
-        if (!holderIri.isDid) {
-            return VerificationResult.Invalid.InvalidProof(
-                credential = firstCredential,
-                reason = "Presentation holder '${holderIri.value}' is not a DID",
-                errors = listOf("Non-DID holder IRI cannot be verified: ${holderIri.value}"),
-            )
-        }
 
         val kbJwt =
             try {
@@ -472,14 +483,14 @@ internal object PresentationVerification {
                         "enforced: ${unsupported.detail}",
                 errors =
                     listOf(
-                        "Unsupported cnf binding (only kid-style binding to a DID is supported): " +
+                        "Unsupported cnf binding (only kid-style DID or jwk bindings are supported): " +
                             unsupported.detail,
                     ),
             )
         }
         // The KB-JWT's sd_hash covers only the presentation-level token, i.e. the FIRST credential.
         // Any further SD-JWT credential is not covered by it, so it is only acceptable when its own
-        // issuer-signed cnf binds it to the (single, checked below) holder DID. A cnf-less extra would be
+        // issuer-signed cnf binds it to the (single, checked below) holder. A cnf-less extra would be
         // a bearer credential carried along by someone else's key binding.
         presentation.verifiableCredential.drop(1).forEach { extra ->
             val extraProof = extra.proof as? CredentialProof.SdJwtVcProof ?: return@forEach
@@ -498,72 +509,97 @@ internal object PresentationVerification {
         }
 
         val cnfKids = cnfBindings.filterIsInstance<CnfBinding.Kid>().map { it.kid }.distinct()
-        if (cnfKids.size > 1) {
+        val cnfJwks = cnfBindings.filterIsInstance<CnfBinding.Jwk>().map { it.jwk }.distinct()
+        if ((cnfKids.isNotEmpty() && cnfJwks.isNotEmpty()) || cnfKids.size > 1 || cnfJwks.size > 1) {
             return VerificationResult.Invalid.InvalidProof(
                 credential = firstCredential,
                 reason = "Presented credentials carry conflicting 'cnf' holder bindings",
                 errors =
                     listOf(
                         "All presented SD-JWT credentials must be bound to the same holder; " +
-                            "found cnf kids: $cnfKids",
+                            "found cnf kids: $cnfKids, cnf jwks: ${cnfJwks.size}",
                     ),
             )
         }
         val cnfKid = cnfKids.singleOrNull()
-        val cnfDid = cnfKid?.substringBefore('#')
-        if (cnfDid != null && holderIri.value != cnfDid) {
-            return VerificationResult.Invalid.InvalidProof(
-                credential = firstCredential,
-                reason =
-                    "Presentation holder '${holderIri.value}' does not match the " +
-                        "issuer-signed 'cnf' holder binding '$cnfDid'",
-                errors =
-                    listOf(
-                        "Envelope holder must equal the cnf-designated DID; the holder field is " +
-                            "unsigned and cannot re-bind a cnf-bound credential",
-                    ),
-            )
-        }
+        val cnfJwk = cnfJwks.singleOrNull()
 
-        // The KB-JWT must be signed by a key authorized for authentication on the BOUND
-        // DID: the cnf-designated DID when present (authoritative, issuer-signed), else —
-        // for legacy cnf-less credentials only — the declared envelope holder (weaker:
-        // the holder field is unsigned, so binding strength is limited to "the presenter
-        // controls the DID it claims to be").
-        val bindingIri = cnfDid?.let { Iri(it) } ?: holderIri
-        val verificationMethod =
-            ProofEngineUtils.resolveVerificationMethod(
-                issuerIri = bindingIri,
-                verificationMethodId = kbJwt.header.keyID,
-                didResolver = didResolver,
-                expectedProofPurpose = CredentialConstants.ProofPurposes.AUTHENTICATION,
-            ) ?: return VerificationResult.Invalid.InvalidProof(
-                credential = firstCredential,
-                reason =
-                    "Could not resolve a verification method for the KB-JWT key " +
-                        "'${kbJwt.header.keyID}', or the key is not authorized for 'authentication' " +
-                        "on the bound holder '${bindingIri.value}'" +
-                        if (cnfDid != null) " (cnf-designated)" else "",
-                errors = listOf("KB-JWT key does not belong to the bound presentation holder"),
-            )
+        val verificationMethod: VerificationMethod =
+            if (cnfJwk != null) {
+                // JWK-only cnf.jwk holder binding (RFC 7800 §3.2 / SD-JWT VC): construct a
+                // synthetic VerificationMethod directly from the issuer-signed cnf.jwk so the
+                // KB-JWT signature is verified against the exact issuer-bound holder public key.
+                val syntheticDid = if (holderIri.isDid) Did(holderIri.value) else Did("did:jwk:cnf")
+                VerificationMethod(
+                    id = VerificationMethodId(syntheticDid, KeyId("cnf-jwk")),
+                    type = "JsonWebKey2020",
+                    controller = syntheticDid,
+                    publicKeyJwk = cnfJwk,
+                )
+            } else {
+                if (!holderIri.isDid) {
+                    return VerificationResult.Invalid.InvalidProof(
+                        credential = firstCredential,
+                        reason = "Presentation holder '${holderIri.value}' is not a DID",
+                        errors = listOf("Non-DID holder IRI cannot be verified: ${holderIri.value}"),
+                    )
+                }
+                val cnfDid = cnfKid?.substringBefore('#')
+                if (cnfDid != null && holderIri.value != cnfDid) {
+                    return VerificationResult.Invalid.InvalidProof(
+                        credential = firstCredential,
+                        reason =
+                            "Presentation holder '${holderIri.value}' does not match the " +
+                                "issuer-signed 'cnf' holder binding '$cnfDid'",
+                        errors =
+                            listOf(
+                                "Envelope holder must equal the cnf-designated DID; the holder field is " +
+                                    "unsigned and cannot re-bind a cnf-bound credential",
+                            ),
+                    )
+                }
 
-        // When cnf names a specific verification method (kid with a fragment), the KB-JWT
-        // must be signed by exactly that method, not merely any key of the same DID.
-        if (cnfKid != null && cnfKid.contains('#') && verificationMethod.id.value != cnfKid) {
-            return VerificationResult.Invalid.InvalidProof(
-                credential = firstCredential,
-                reason =
-                    "KB-JWT key '${verificationMethod.id.value}' is not the cnf-designated " +
-                        "verification method '$cnfKid'",
-                errors =
-                    listOf(
-                        "cnf.kid designates a specific verification method; the KB-JWT " +
-                            "must be signed by that method",
-                    ),
-            )
-        }
+                // The KB-JWT must be signed by a key authorized for authentication on the BOUND
+                // DID: the cnf-designated DID when present (authoritative, issuer-signed), else —
+                // for legacy cnf-less credentials only — the declared envelope holder (weaker:
+                // the holder field is unsigned, so binding strength is limited to "the presenter
+                // controls the DID it claims to be").
+                val bindingIri = cnfDid?.let { Iri(it) } ?: holderIri
+                val resolved =
+                    ProofEngineUtils.resolveVerificationMethod(
+                        issuerIri = bindingIri,
+                        verificationMethodId = kbJwt.header.keyID,
+                        didResolver = didResolver,
+                        expectedProofPurpose = CredentialConstants.ProofPurposes.AUTHENTICATION,
+                    ) ?: return VerificationResult.Invalid.InvalidProof(
+                        credential = firstCredential,
+                        reason =
+                            "Could not resolve a verification method for the KB-JWT key " +
+                                "'${kbJwt.header.keyID}', or the key is not authorized for 'authentication' " +
+                                "on the bound holder '${bindingIri.value}'" +
+                                if (cnfDid != null) " (cnf-designated)" else "",
+                        errors = listOf("KB-JWT key does not belong to the bound presentation holder"),
+                    )
 
-        if (!ProofEngineUtils.verifyEd25519Jws(kbJwt, verificationMethod)) {
+                // When cnf names a specific verification method (kid with a fragment), the KB-JWT
+                // must be signed by exactly that method, not merely any key of the same DID.
+                if (cnfKid != null && cnfKid.contains('#') && resolved.id.value != cnfKid) {
+                    return VerificationResult.Invalid.InvalidProof(
+                        credential = firstCredential,
+                        reason =
+                            "KB-JWT key '${resolved.id.value}' is not the cnf-designated " +
+                                "verification method '$cnfKid'",
+                        errors =
+                            listOf(
+                                "cnf.kid designates a specific verification method; the KB-JWT " +
+                                    "must be signed by that method",
+                            ),
+                    )
+                }
+                resolved
+            }
+
+        if (!verifyKbJwtSignature(kbJwt, verificationMethod)) {
             return VerificationResult.Invalid.InvalidProof(
                 credential = firstCredential,
                 reason = "Key Binding JWT signature verification failed",
@@ -666,6 +702,48 @@ internal object PresentationVerification {
     }
 
     /**
+     * Verifies a Key Binding JWT signature across `EdDSA`, `ES256`, `ES384`, and `ES512`,
+     * enforcing strict `kty`/`crv` <-> `alg` agreement (fail-closed on any mismatch or
+     * unsupported algorithm).
+     */
+    private fun verifyKbJwtSignature(
+        signedJwt: SignedJWT,
+        verificationMethod: VerificationMethod,
+    ): Boolean =
+        when (val alg = signedJwt.header.algorithm) {
+            JWSAlgorithm.EdDSA -> ProofEngineUtils.verifyEd25519Jws(signedJwt, verificationMethod)
+            JWSAlgorithm.ES256, JWSAlgorithm.ES384, JWSAlgorithm.ES512 ->
+                verifyEcdsaJws(signedJwt, alg, verificationMethod)
+            else -> false
+        }
+
+    private fun verifyEcdsaJws(
+        signedJwt: SignedJWT,
+        algorithm: JWSAlgorithm,
+        verificationMethod: VerificationMethod,
+    ): Boolean {
+        val expectedCurve =
+            when (algorithm) {
+                JWSAlgorithm.ES256 -> Curve.P_256
+                JWSAlgorithm.ES384 -> Curve.P_384
+                JWSAlgorithm.ES512 -> Curve.P_521
+                else -> return false
+            }
+        val jwkMap = verificationMethod.publicKeyJwk ?: return false
+        if (jwkMap["kty"] as? String != "EC") return false
+        val crv = (jwkMap["crv"] as? String)?.let { runCatching { Curve.parse(it) }.getOrNull() }
+        if (crv != expectedCurve) return false
+        val x = jwkMap["x"] as? String ?: return false
+        val y = jwkMap["y"] as? String ?: return false
+        return try {
+            val ecKey = ECKey.Builder(expectedCurve, Base64URL(x), Base64URL(y)).build()
+            signedJwt.verify(ECDSAVerifier(ecKey.toECPublicKey()))
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
      * The `cnf` (confirmation, RFC 7800) holder binding carried by an issuer-signed
      * SD-JWT, as interpreted by this verifier.
      */
@@ -673,6 +751,11 @@ internal object PresentationVerification {
         /** kid-style binding: `{"cnf": {"kid": "<DID or DID-URL verification method>"}}`. */
         data class Kid(
             val kid: String,
+        ) : CnfBinding
+
+        /** JWK-only binding: `{"cnf": {"jwk": { ... }}}` (RFC 7800 §3.2 / SD-JWT VC). */
+        data class Jwk(
+            val jwk: Map<String, Any?>,
         ) : CnfBinding
 
         /** `cnf` is present but in a form this verifier cannot enforce — fail closed. */
@@ -688,8 +771,9 @@ internal object PresentationVerification {
      * Returns:
      * - `null` when the JWT carries no `cnf` claim (legacy / holder-less credential),
      * - [CnfBinding.Kid] for a kid-style binding to a DID (or DID-URL verification method),
-     * - [CnfBinding.Unsupported] when `cnf` is present but malformed, JWK-only, or its
-     *   `kid` is not a DID — callers must fail closed rather than ignore the binding.
+     * - [CnfBinding.Jwk] for a JWK-only binding carrying a public JWK object,
+     * - [CnfBinding.Unsupported] when `cnf` is present but malformed or its `kid` is not a
+     *   DID — callers must fail closed rather than ignore the binding.
      *
      * Callers must only trust the result for SD-JWTs whose issuer signature has already
      * been verified.
@@ -710,15 +794,28 @@ internal object PresentationVerification {
             } catch (e: Exception) {
                 return CnfBinding.Unsupported("cnf claim is not a JSON object")
             } ?: return CnfBinding.Unsupported("cnf claim is not a JSON object")
-        val kid =
-            cnf["kid"] as? String
-                ?: return CnfBinding.Unsupported(
-                    "cnf carries no string 'kid' member (members present: ${cnf.keys.sorted()})",
-                )
-        if (!kid.substringBefore('#').startsWith("did:")) {
-            return CnfBinding.Unsupported("cnf.kid '$kid' is not a DID or DID-URL")
+        val kid = cnf["kid"] as? String
+        if (kid != null) {
+            if (!kid.substringBefore('#').startsWith("did:")) {
+                return CnfBinding.Unsupported("cnf.kid '$kid' is not a DID or DID-URL")
+            }
+            return CnfBinding.Kid(kid)
         }
-        return CnfBinding.Kid(kid)
+        val jwkRaw = cnf["jwk"] as? Map<*, *>
+        if (jwkRaw != null) {
+            val jwkMap =
+                jwkRaw.entries
+                    .mapNotNull { (k, v) -> if (k is String) k to v else null }
+                    .toMap()
+            val kty = jwkMap["kty"] as? String
+            if (kty.isNullOrBlank()) {
+                return CnfBinding.Unsupported("cnf.jwk is missing required string 'kty' member")
+            }
+            return CnfBinding.Jwk(jwkMap)
+        }
+        return CnfBinding.Unsupported(
+            "cnf carries neither a string 'kid' nor an object 'jwk' member (members present: ${cnf.keys.sorted()})",
+        )
     }
 
     /**
@@ -733,7 +830,7 @@ internal object PresentationVerification {
      * cnf-bound credential stolen from another holder. Callers must only invoke this
      * after the presentation proof has been verified (so `holder` is authenticated);
      * the SD-JWT KB-JWT path additionally requires the KB-JWT itself to be signed by
-     * the cnf DID (see [verifySdJwtKeyBinding]).
+     * the cnf DID or cnf.jwk key (see [verifySdJwtKeyBinding]).
      *
      * @return null when no presented credential carries `cnf` or all cnf bindings match
      *   the holder; otherwise the failure result (fail-closed for unsupported cnf forms)
@@ -751,10 +848,27 @@ internal object PresentationVerification {
                             "be enforced: ${binding.detail}",
                     errors =
                         listOf(
-                            "Unsupported cnf binding (only kid-style binding to a DID is supported): " +
+                            "Unsupported cnf binding (only kid-style DID or jwk bindings are supported): " +
                                 binding.detail,
                         ),
                 )
+                is CnfBinding.Jwk -> {
+                    // For SD-JWT presentations, verifySdJwtKeyBinding directly verifies the
+                    // KB-JWT signature against cnf.jwk. Non-SD-JWT presentation proofs (e.g. LD
+                    // proofs) cannot prove possession of an embedded JWK key, so fail closed.
+                    if (presentation.proof !is CredentialProof.SdJwtVcProof) {
+                        return VerificationResult.Invalid.InvalidProof(
+                            credential = firstCredential,
+                            reason =
+                                "A presented credential carries a JWK-only 'cnf.jwk' holder binding " +
+                                    "which can only be verified with an SD-JWT Key Binding JWT",
+                            errors =
+                                listOf(
+                                    "JWK-only cnf.jwk credentials require an SD-JWT KB-JWT presentation proof",
+                                ),
+                        )
+                    }
+                }
                 is CnfBinding.Kid -> {
                     val cnfDid = binding.kid.substringBefore('#')
                     if (presentation.holder.value != cnfDid) {

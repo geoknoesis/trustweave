@@ -2,7 +2,9 @@ package org.trustweave.keydid
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import java.util.Collections
 import org.trustweave.core.exception.TrustWeaveException
 import org.trustweave.core.util.decodeBase58
 import org.trustweave.core.util.encodeBase58
@@ -45,11 +47,71 @@ class KeyDidMethod(
 ) : AbstractDidMethod("key", kms) {
     private val logger = org.slf4j.LoggerFactory.getLogger(KeyDidMethod::class.java)
 
+    /**
+     * Internal bounded LRU mapping from created/registered `did:key` identifiers to their
+     * underlying KMS key IDs. Kept separate from the DID Document so `verificationMethod.id`
+     * always conforms to W3C did:key §3.2 (`$did#$multibaseEncoded`) and resolves identically
+     * across processes. Bounded by [maxCachedDocuments] so direct [registerKmsKeyId] calls
+     * cannot grow memory without bound.
+     */
+    private val didToKmsKeyId: MutableMap<String, org.trustweave.core.identifiers.KeyId> =
+        Collections.synchronizedMap(
+            object : LinkedHashMap<String, org.trustweave.core.identifiers.KeyId>(64, 0.75f, true) {
+                override fun removeEldestEntry(
+                    eldest: MutableMap.MutableEntry<String, org.trustweave.core.identifiers.KeyId>?,
+                ): Boolean = size > maxCachedDocuments
+            },
+        )
+
+    override fun kmsKeyIdFor(did: Did): org.trustweave.core.identifiers.KeyId? = didToKmsKeyId[did.value]
+
+    /**
+     * Registers a mapping from a `did:key` identifier to its underlying KMS [keyId].
+     *
+     * Useful when restoring persisted `did:key` issuing identities across process restarts so
+     * signing paths can resolve the real KMS key handle.
+     */
+    fun registerKmsKeyId(
+        did: Did,
+        keyId: org.trustweave.core.identifiers.KeyId,
+    ) {
+        didToKmsKeyId[did.value] = keyId
+    }
+
+    override fun onEvict(id: String) {
+        didToKmsKeyId.remove(id)
+    }
+
+    override suspend fun deactivateDid(did: Did): Boolean {
+        val removed = super.deactivateDid(did)
+        didToKmsKeyId.remove(did.value)
+        return removed
+    }
+
+    private suspend fun cleanupFailedCreate(
+        keyId: org.trustweave.core.identifiers.KeyId?,
+        did: String?,
+    ) {
+        did?.let { didToKmsKeyId.remove(it) }
+        if (keyId != null) {
+            withContext(NonCancellable) {
+                try {
+                    kms.deleteKey(keyId)
+                } catch (cleanupEx: Exception) {
+                    logger.warn("Failed to clean up orphaned KMS key '{}' after did:key creation failure", keyId.value, cleanupEx)
+                }
+            }
+        }
+    }
+
     override suspend fun createDid(options: DidCreationOptions): DidDocument =
         withContext(Dispatchers.IO) {
+            var generatedKeyId: org.trustweave.core.identifiers.KeyId? = null
+            var registeredDid: String? = null
             try {
                 val algorithm = options.algorithm.algorithmName
                 val keyHandle = generateKey(algorithm, options.additionalProperties)
+                generatedKeyId = keyHandle.id
 
                 // Get public key bytes. The multicodec table (secp256k1-pub, p256-pub, ...)
                 // requires COMPRESSED SEC1 points for EC keys, so normalize before prefixing.
@@ -72,40 +134,54 @@ class KeyDidMethod(
 
                 // Create did:key identifier
                 val did = "did:key:$multibaseEncoded"
+                val didObj = Did(did)
 
-                // Create verification method.
-                // Some KMS providers (e.g. the in-memory KMS) return a KeyHandle with publicKeyMultibase = null.
-                // Supply the multibase we just derived so the stored document is self-consistent; otherwise
-                // resolveDid's cache check (stored.publicKeyMultibase == DID multibase) fails, it re-derives the
-                // document with the DID multibase as the verification-method id fragment, and issuance then tries
-                // to sign with that multibase as a KMS key id (which does not exist) instead of the real key id.
+                val vmIdStr = "$did#$multibaseEncoded"
+                val vmId = VerificationMethodId.parse(vmIdStr, didObj)
+                val vmType = DidMethodUtils.algorithmToVerificationMethodType(algorithm)
+                val jwk = keyHandle.publicKeyJwk ?: buildJwkFromBytes(algorithm, publicKeyBytes)
                 val verificationMethod =
-                    DidMethodUtils.createVerificationMethod(
-                        did = did,
-                        keyHandle = keyHandle.copy(publicKeyMultibase = multibaseEncoded),
-                        algorithm = options.algorithm,
+                    VerificationMethod(
+                        id = vmId,
+                        type = vmType,
+                        controller = didObj,
+                        publicKeyJwk = jwk,
+                        publicKeyMultibase = multibaseEncoded,
                     )
 
+                val isKeyAgreementOnly = algorithm.uppercase() == "X25519"
                 // Build DID document
                 val document =
                     DidMethodUtils.buildDidDocument(
                         did = did,
                         verificationMethod = listOf(verificationMethod),
-                        authentication = listOf(verificationMethod.id.value),
-                        assertionMethod = listOf(verificationMethod.id.value),
+                        authentication = if (isKeyAgreementOnly) emptyList() else listOf(vmIdStr),
+                        assertionMethod = if (isKeyAgreementOnly) null else listOf(vmIdStr),
+                        keyAgreement = if (isKeyAgreementOnly) listOf(vmIdStr) else null,
                     )
 
                 // Store locally (did:key documents are derived, not stored externally)
                 storeDocument(document.id.value, document)
 
+                // W3C did:key v0.7 §3.2: verificationMethod.id MUST be `$did#$multibaseEncoded`
+                // so cross-process resolution and verification always match the issued proof's
+                // verificationMethod URI. Keep the KMS key handle ID in a separate internal map
+                // only after document assembly and storage succeed.
+                didToKmsKeyId[did] = keyHandle.id
+                registeredDid = did
+
                 document
             } catch (e: CancellationException) {
+                cleanupFailedCreate(generatedKeyId, registeredDid)
                 throw e
             } catch (e: TrustWeaveException) {
+                cleanupFailedCreate(generatedKeyId, registeredDid)
                 throw e
             } catch (e: IllegalArgumentException) {
+                cleanupFailedCreate(generatedKeyId, registeredDid)
                 throw e
             } catch (e: Exception) {
+                cleanupFailedCreate(generatedKeyId, registeredDid)
                 throw org.trustweave.core.exception.TrustWeaveException.Unknown(
                     message = "Failed to create did:key: ${e.message ?: "Unknown error"}",
                     context = mapOf("method" to "key"),
@@ -147,9 +223,9 @@ class KeyDidMethod(
                             did.value,
                         )
 
-                // A document this instance created keeps the real KMS key id as its verification-method
-                // fragment, which signing depends on. Reuse it when it still matches the DID's key; the
-                // map only ever holds documents created here (bounded), never ones merely resolved.
+                // Reuse a locally created document when cached (preserving its creation metadata);
+                // the cache only holds documents created here (bounded by AbstractDidMethod), never
+                // ones merely resolved.
                 getStoredDocument(did)?.let { stored ->
                     if (stored.verificationMethod.firstOrNull()?.publicKeyMultibase == multibaseEncoded) {
                         val metadata = getDocumentMetadata(did)
@@ -251,8 +327,8 @@ class KeyDidMethod(
             val e = jwk["e"] as? String
 
             return when (algorithm.uppercase()) {
-                "ED25519" -> {
-                    // Ed25519 public key from JWK 'x' field (base64url)
+                "ED25519", "X25519" -> {
+                    // Ed25519 / X25519 public key from JWK 'x' field (base64url)
                     if (x != null) {
                         java.util.Base64
                             .getUrlDecoder()
@@ -260,7 +336,7 @@ class KeyDidMethod(
                     } else {
                         throw org.trustweave.core.exception.TrustWeaveException.ValidationFailed(
                             field = "jwk.x",
-                            reason = "Missing 'x' field in Ed25519 JWK",
+                            reason = "Missing 'x' field in $algorithm JWK",
                             value = null,
                         )
                     }
@@ -312,7 +388,7 @@ class KeyDidMethod(
                 }
                 else -> throw org.trustweave.core.exception.TrustWeaveException.UnsupportedAlgorithm(
                     algorithm = algorithm,
-                    supportedAlgorithms = listOf("ED25519", "SECP256K1", "P-256", "P-384", "P-521"),
+                    supportedAlgorithms = listOf("ED25519", "X25519", "SECP256K1", "P-256", "P-384", "P-521"),
                 )
             }
         }

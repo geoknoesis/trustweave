@@ -393,4 +393,34 @@ class JsonSchemaValidatorTest {
             val result = validator.validate(credential, s)
             assertEquals(listOf("missing_type", "required"), result.errors.mapNotNull { it.code }.sorted())
         }
+
+    @Test
+    fun `overlong regex pattern is rejected as a validation error`() {
+        val longPattern = "a".repeat(257)
+        assertRejects(
+            """{"type":"object","properties":{"v":{"type":"string","pattern":"$longPattern"}}}""",
+            """{"v":"a"}""",
+            "pattern_too_long",
+        )
+    }
+
+    @Test
+    fun `invalid regex syntax is reported as a validation error instead of throwing`() {
+        assertRejects(
+            """{"type":"object","properties":{"v":{"type":"string","pattern":"[unclosed"}}}""",
+            """{"v":"abc"}""",
+            "invalid_pattern",
+        )
+    }
+
+    @Test
+    fun `deeply nested schemas hit the recursion depth guard instead of overflowing the stack`() {
+        var schemaStr = """{"type":"string"}"""
+        var valueStr = """"leaf""""
+        repeat(70) {
+            schemaStr = """{"type":"object","properties":{"n":$schemaStr}}"""
+            valueStr = """{"n":$valueStr}"""
+        }
+        assertRejects(schemaStr, valueStr, "max_depth_exceeded")
+    }
 }

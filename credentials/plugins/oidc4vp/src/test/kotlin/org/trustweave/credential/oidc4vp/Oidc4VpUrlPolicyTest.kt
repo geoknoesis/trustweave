@@ -52,7 +52,7 @@ class Oidc4VpUrlPolicyTest {
         server.enqueue(MockResponse().setBody("{" + "a".repeat(2 * 1024 * 1024)))
         server.start()
         try {
-            val e = assertFailsWith<Oidc4VpException.AuthorizationRequestFetchFailed> { parse(server.url("/req").toString()) }
+            val e = assertFailsWith<Oidc4VpException.AuthorizationRequestFetchFailed> { parse("http://127.0.0.1:${server.port}/req") }
             assertEquals(true, e.message.contains("too large"), e.message)
         } finally {
             server.shutdown()

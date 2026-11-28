@@ -2,7 +2,7 @@
 
 The fourth reference wallet alongside [web](../README.md), [native Android](../android/README.md),
 and [native iOS](../ios/README.md). Single TypeScript codebase for iOS + Android (+ web)
-via Expo SDK 57.
+via Expo SDK 58.
 
 **Best for:** quick on-device demos, customer evaluations where the partner's team is
 already TypeScript-first, and anything where install-friction matters more than
@@ -166,11 +166,11 @@ account for code signing.
 
 Pick the right one for the audience.
 
-## Expo 57 dependency alignment
+## Expo 58 dependency alignment
 
-Use Jest 29 with the Expo 57 Jest preset, and the SDK-recommended Reanimated 4.5.1.
+Use Jest 30 with the Expo 58 Jest preset (`jest-expo@~58.0.16`), and the SDK-recommended Reanimated 4.7.1.
 The wallet intentionally retains `react-native-get-random-values` 2: its declared React Native
-peer range is `>=0.81`, which includes this wallet's 0.86 runtime and preserves the RNG upgrade
+peer range is `>=0.81`, which includes this wallet's 0.88 runtime and preserves the RNG upgrade
 already on main. It is excluded only from Expo's bundled-version recommendation check;
 dependency auditing and security review still apply.
 

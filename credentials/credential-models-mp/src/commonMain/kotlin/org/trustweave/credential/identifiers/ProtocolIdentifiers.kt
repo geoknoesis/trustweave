@@ -25,7 +25,7 @@ import kotlinx.serialization.encoding.Encoder
 class ExchangeProtocolName(val value: String) {
     init {
         require(value.isNotBlank()) { "Exchange protocol name cannot be blank" }
-        require(value.matches(Regex("[a-z0-9-]+"))) { 
+        require(value.matches(PROTOCOL_NAME_REGEX)) { 
             "Exchange protocol name must be lowercase alphanumeric with hyphens: $value" 
         }
     }
@@ -35,6 +35,8 @@ class ExchangeProtocolName(val value: String) {
     override fun hashCode(): Int = value.hashCode()
     
     companion object {
+        private val PROTOCOL_NAME_REGEX = Regex("[a-z0-9-]+")
+
         val DidComm = ExchangeProtocolName("didcomm")
         val Oidc4Vci = ExchangeProtocolName("oidc4vci")
         val Oidc4Vp = ExchangeProtocolName("oidc4vp")

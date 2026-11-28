@@ -8,6 +8,14 @@ import org.trustweave.credential.requests.PresentationRequest
  */
 
 /**
+ * Key under [ProofOptions.additionalOptions] carrying an explicit KMS key ID (`String`) to use
+ * for signing when the KMS key handle differs from the verification method fragment (for example,
+ * `did:key` with Vault Transit where `verificationMethod` is `did:key:z6Mk...#z6Mk...` per W3C
+ * did:key §3.2 while Vault stores the key under `transit/keys/key-<uuid>`).
+ */
+const val KMS_KEY_ID_OPTION: String = "kmsKeyId"
+
+/**
  * Create a copy with a different purpose.
  *
  * **Example:**

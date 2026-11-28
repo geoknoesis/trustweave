@@ -309,7 +309,11 @@ const s = StyleSheet.create({
   stage: { flex: 1, paddingHorizontal: 12, justifyContent: 'center' },
   cameraWrap: { flex: 1, borderRadius: 22, overflow: 'hidden' },
   overlay: {
-    ...StyleSheet.absoluteFillObject,
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: 'rgba(11, 17, 32, 0.22)',

@@ -122,6 +122,7 @@ class AesMessageEncryption(
             prettyPrint = false
             encodeDefaults = false
         }
+    private val decryptJson = Json { ignoreUnknownKeys = true }
 
     private fun aad(
         messageId: String,
@@ -138,7 +139,7 @@ class AesMessageEncryption(
 
         val nonce =
             ByteArray(ivLength).apply {
-                SecureRandom().nextBytes(this)
+                secureRandom.nextBytes(this)
             }
 
         val secretKey = SecretKeySpec(encryptionKey, "AES")
@@ -196,8 +197,7 @@ class AesMessageEncryption(
         val plaintext = cipher.doFinal(encrypted.encryptedData)
         val jsonString = String(plaintext, Charsets.UTF_8)
 
-        val json = Json { ignoreUnknownKeys = true }
-        return json.decodeFromString(DidCommMessage.serializer(), jsonString)
+        return decryptJson.decodeFromString(DidCommMessage.serializer(), jsonString)
     }
 
     private val blindKey: ByteArray by lazy {
@@ -221,5 +221,6 @@ class AesMessageEncryption(
 
     private companion object {
         const val FORMAT_V1: Byte = 0x01
+        val secureRandom = SecureRandom()
     }
 }

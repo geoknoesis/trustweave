@@ -109,4 +109,32 @@ class StatusCheckPolicyTest {
         val cancelling = checker { throw CancellationException("cancelled") }
         assertFailsWith<CancellationException> { evaluate(RevocationFailurePolicy.FAIL_OPEN, cancelling) }
     }
+
+    @Test
+    fun `null checker with status-bearing credential follows policy fail-closed by default`() =
+        runBlocking<Unit> {
+            val statusBearing =
+                credential.copy(
+                    credentialStatus =
+                        org.trustweave.credential.model.vc.CredentialStatus(
+                            id = org.trustweave.credential.identifiers.StatusListId("https://status.example/1#7"),
+                            type = "BitstringStatusListEntry",
+                        ),
+                )
+            val closed = StatusCheckPolicy.evaluate(statusBearing, null, RevocationFailurePolicy.FAIL_CLOSED)
+            assertIs<VerificationResult.Invalid.RevocationCheckFailed>(closed.failure)
+
+            val warn = StatusCheckPolicy.evaluate(statusBearing, null, RevocationFailurePolicy.FAIL_WITH_WARNING)
+            assertNull(warn.failure)
+            assertEquals(1, warn.warnings.size)
+
+            val open = StatusCheckPolicy.evaluate(statusBearing, null, RevocationFailurePolicy.FAIL_OPEN)
+            assertNull(open.failure)
+            assertTrue(open.warnings.isEmpty())
+
+            // Without credentialStatus, null checker is a no-op even under FAIL_CLOSED
+            val noStatus = StatusCheckPolicy.evaluate(credential, null, RevocationFailurePolicy.FAIL_CLOSED)
+            assertNull(noStatus.failure)
+            assertTrue(noStatus.warnings.isEmpty())
+        }
 }

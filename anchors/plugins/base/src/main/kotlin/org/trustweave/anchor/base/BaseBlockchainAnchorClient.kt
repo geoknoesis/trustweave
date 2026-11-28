@@ -29,8 +29,7 @@ class BaseBlockchainAnchorClient(
         const val MAINNET = "eip155:8453"  // Base mainnet
         const val BASE_SEPOLIA = "eip155:84532" // Base Sepolia testnet
 
-        // Network RPC endpoints
-        private const val MAINNET_RPC_URL = "https://mainnet.base.org"
+        // Network RPC endpoints (mainnet requires an explicit rpcUrl — never default to a shared public endpoint)
         private const val BASE_SEPOLIA_RPC_URL = "https://sepolia.base.org"
 
         private fun resolveChain(chainId: String): EvmChainConfig {
@@ -44,7 +43,7 @@ class BaseBlockchainAnchorClient(
             return when (chainId) {
                 MAINNET -> EvmChainConfig(
                     numericChainId = 8453L,
-                    defaultRpcUrl = MAINNET_RPC_URL,
+                    defaultRpcUrl = EvmChainConfig.NO_DEFAULT_RPC_URL,
                     blockchainName = "Base",
                     networkName = "base-mainnet"
                 )

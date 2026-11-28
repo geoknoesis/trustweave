@@ -12,10 +12,38 @@ public final class org/trustweave/hashicorpkms/HashiCorpKmsOptionKeys {
 	public static final field INSTANCE Lorg/trustweave/hashicorpkms/HashiCorpKmsOptionKeys;
 }
 
+public final class org/trustweave/hashicorpkms/VaultAuthResponse {
+	public fun <init> (Ljava/lang/String;JZ)V
+	public final fun getClientToken ()Ljava/lang/String;
+	public final fun getLeaseDurationSeconds ()J
+	public final fun getRenewable ()Z
+}
+
+public final class org/trustweave/hashicorpkms/VaultHttpClient : java/lang/AutoCloseable {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lokhttp3/OkHttpClient;Z)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lokhttp3/OkHttpClient;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun close ()V
+	public final fun delete (Ljava/lang/String;)Lorg/trustweave/hashicorpkms/VaultLogicalResponse;
+	public final fun getAddress ()Ljava/lang/String;
+	public final fun getNamespace ()Ljava/lang/String;
+	public final fun getToken ()Ljava/lang/String;
+	public final fun logical ()Lorg/trustweave/hashicorpkms/VaultLogicalOperations;
+	public final fun loginByAppRole (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lorg/trustweave/hashicorpkms/VaultAuthResponse;
+	public final fun read (Ljava/lang/String;)Lorg/trustweave/hashicorpkms/VaultLogicalResponse;
+	public final fun write (Ljava/lang/String;Ljava/util/Map;)Lorg/trustweave/hashicorpkms/VaultLogicalResponse;
+	public static synthetic fun write$default (Lorg/trustweave/hashicorpkms/VaultHttpClient;Ljava/lang/String;Ljava/util/Map;ILjava/lang/Object;)Lorg/trustweave/hashicorpkms/VaultLogicalResponse;
+}
+
+public final class org/trustweave/hashicorpkms/VaultHttpException : java/lang/RuntimeException {
+	public fun <init> (Ljava/lang/String;ILjava/lang/Throwable;)V
+	public synthetic fun <init> (Ljava/lang/String;ILjava/lang/Throwable;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getHttpStatusCode ()I
+}
+
 public final class org/trustweave/hashicorpkms/VaultKeyManagementService : java/lang/AutoCloseable, org/trustweave/kms/KeyManagementService {
 	public static final field Companion Lorg/trustweave/hashicorpkms/VaultKeyManagementService$Companion;
-	public fun <init> (Lorg/trustweave/hashicorpkms/VaultKmsConfig;Lcom/bettercloud/vault/Vault;)V
-	public synthetic fun <init> (Lorg/trustweave/hashicorpkms/VaultKmsConfig;Lcom/bettercloud/vault/Vault;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Lorg/trustweave/hashicorpkms/VaultKmsConfig;Lorg/trustweave/hashicorpkms/VaultHttpClient;)V
+	public synthetic fun <init> (Lorg/trustweave/hashicorpkms/VaultKmsConfig;Lorg/trustweave/hashicorpkms/VaultHttpClient;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public fun close ()V
 	public fun deleteKey-HAyBRPs (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun generateKey (Ljava/lang/String;Ljava/util/Map;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -46,7 +74,9 @@ public final class org/trustweave/hashicorpkms/VaultKeyManagementServiceProvider
 
 public final class org/trustweave/hashicorpkms/VaultKmsClientFactory {
 	public static final field INSTANCE Lorg/trustweave/hashicorpkms/VaultKmsClientFactory;
-	public final fun createClient (Lorg/trustweave/hashicorpkms/VaultKmsConfig;)Lcom/bettercloud/vault/Vault;
+	public final fun createClient (Lorg/trustweave/hashicorpkms/VaultKmsConfig;)Lorg/trustweave/hashicorpkms/VaultHttpClient;
+	public final fun createClient (Lorg/trustweave/hashicorpkms/VaultKmsConfig;JJJLjavax/net/ssl/SSLSocketFactory;Ljavax/net/ssl/X509TrustManager;)Lorg/trustweave/hashicorpkms/VaultHttpClient;
+	public static synthetic fun createClient$default (Lorg/trustweave/hashicorpkms/VaultKmsClientFactory;Lorg/trustweave/hashicorpkms/VaultKmsConfig;JJJLjavax/net/ssl/SSLSocketFactory;Ljavax/net/ssl/X509TrustManager;ILjava/lang/Object;)Lorg/trustweave/hashicorpkms/VaultHttpClient;
 }
 
 public final class org/trustweave/hashicorpkms/VaultKmsConfig {
@@ -93,5 +123,23 @@ public final class org/trustweave/hashicorpkms/VaultKmsConfig$Companion {
 	public final fun builder ()Lorg/trustweave/hashicorpkms/VaultKmsConfig$Builder;
 	public final fun fromEnvironment ()Lorg/trustweave/hashicorpkms/VaultKmsConfig;
 	public final fun fromMap (Ljava/util/Map;)Lorg/trustweave/hashicorpkms/VaultKmsConfig;
+}
+
+public final class org/trustweave/hashicorpkms/VaultLogicalOperations {
+	public fun <init> (Lorg/trustweave/hashicorpkms/VaultHttpClient;)V
+	public final fun delete (Ljava/lang/String;)Lorg/trustweave/hashicorpkms/VaultLogicalResponse;
+	public final fun read (Ljava/lang/String;)Lorg/trustweave/hashicorpkms/VaultLogicalResponse;
+	public final fun write (Ljava/lang/String;Ljava/util/Map;)Lorg/trustweave/hashicorpkms/VaultLogicalResponse;
+	public static synthetic fun write$default (Lorg/trustweave/hashicorpkms/VaultLogicalOperations;Ljava/lang/String;Ljava/util/Map;ILjava/lang/Object;)Lorg/trustweave/hashicorpkms/VaultLogicalResponse;
+}
+
+public final class org/trustweave/hashicorpkms/VaultLogicalResponse {
+	public fun <init> (ILjava/util/Map;Lcom/fasterxml/jackson/databind/JsonNode;Ljava/lang/String;)V
+	public synthetic fun <init> (ILjava/util/Map;Lcom/fasterxml/jackson/databind/JsonNode;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getData ()Ljava/util/Map;
+	public final fun getDataNode ()Lcom/fasterxml/jackson/databind/JsonNode;
+	public final fun getRawBody ()Ljava/lang/String;
+	public final fun getStatusCode ()I
+	public final fun getString (Ljava/lang/String;)Ljava/lang/String;
 }
 

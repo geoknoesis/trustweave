@@ -30,7 +30,7 @@ class StatusCheckVerdict(
 object StatusCheckPolicy {
     suspend fun evaluate(
         credential: VerifiableCredential,
-        checker: CredentialStatusChecker,
+        checker: CredentialStatusChecker?,
         policy: RevocationFailurePolicy,
     ): StatusCheckVerdict {
         val outcome = RevocationChecker.checkWithStatusChecker(credential, checker, policy)

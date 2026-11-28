@@ -83,12 +83,14 @@ class InMemoryEncryptionKeyManager(
     }
 
     companion object {
+        private val secureRandom = java.security.SecureRandom()
+
         /**
          * Generates a random 256-bit (32-byte) key.
          */
         fun generateRandomKey(): ByteArray {
             val key = ByteArray(32) // 256 bits
-            java.security.SecureRandom().nextBytes(key)
+            secureRandom.nextBytes(key)
             return key
         }
     }

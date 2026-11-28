@@ -88,17 +88,37 @@ import java.util.UUID
  * )
  * ```
  */
-class Oidc4VciService(
+class Oidc4VciService private constructor(
     private val credentialIssuerUrl: String,
     private val kms: KeyManagementService,
-    private val httpClient: OkHttpClient =
-        org.trustweave.core.net
-            .ssrfGuardedOkHttpClient(),
-    private val didResolver: DidResolver? = null,
-    private val exchangeClock: java.time.Clock = java.time.Clock.systemUTC(),
-    private val exchangeTtlMillis: Long = 15 * 60 * 1000L,
-    private val maxPendingExchanges: Int = 1000,
+    private val httpClient: OkHttpClient,
+    private val ownsHttpClient: Boolean,
+    private val didResolver: DidResolver?,
+    private val exchangeClock: java.time.Clock,
+    private val exchangeTtlMillis: Long,
+    private val maxPendingExchanges: Int,
 ) : AutoCloseable {
+    constructor(
+        credentialIssuerUrl: String,
+        kms: KeyManagementService,
+        httpClient: OkHttpClient? = null,
+        didResolver: DidResolver? = null,
+        exchangeClock: java.time.Clock = java.time.Clock.systemUTC(),
+        exchangeTtlMillis: Long = 15 * 60 * 1000L,
+        maxPendingExchanges: Int = 1000,
+    ) : this(
+        credentialIssuerUrl = credentialIssuerUrl,
+        kms = kms,
+        httpClient =
+            httpClient
+                ?: org.trustweave.core.net
+                    .ssrfGuardedOkHttpClient(),
+        ownsHttpClient = httpClient == null,
+        didResolver = didResolver,
+        exchangeClock = exchangeClock,
+        exchangeTtlMillis = exchangeTtlMillis,
+        maxPendingExchanges = maxPendingExchanges,
+    )
     companion object {
         /** Pre-authorized code grant type — OID4VCI v1.0 §4.1.1. */
         const val PRE_AUTHORIZED_CODE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:pre-authorized_code"
@@ -153,6 +173,11 @@ class Oidc4VciService(
         requests.close()
         accessTokens.close()
         cNonces.close()
+        if (ownsHttpClient) {
+            httpClient.dispatcher.executorService.shutdown()
+            httpClient.connectionPool.evictAll()
+            httpClient.cache?.close()
+        }
     }
 
     // requestId -> c_nonce from token/credential endpoint
@@ -1127,12 +1152,31 @@ class Oidc4VciService(
         audience: String,
         cNonce: String?,
     ): String {
+        val alg =
+            when (val pub = kms.getPublicKey(KeyId(keyId))) {
+                is org.trustweave.kms.results.GetPublicKeyResult.Success ->
+                    when (pub.keyHandle.algorithm.uppercase()) {
+                        "ED25519", "EDDSA" -> "EdDSA"
+                        "P-256", "P256", "ES256" -> "ES256"
+                        "P-384", "P384", "ES384" -> "ES384"
+                        "P-521", "P521", "ES512" -> "ES512"
+                        "SECP256K1", "ES256K" -> "ES256K"
+                        else -> "EdDSA"
+                    }
+                else -> "EdDSA"
+            }
+        val kid =
+            if (keyId.contains("#") || !holderDid.startsWith("did:")) {
+                keyId
+            } else {
+                "$holderDid#$keyId"
+            }
         // Create JWT header
         val header =
             buildJsonObject {
-                put("alg", "EdDSA")
+                put("alg", alg)
                 put("typ", "openid4vci-proof+jwt")
-                put("kid", keyId)
+                put("kid", kid)
             }
 
         // Create JWT payload
@@ -1161,7 +1205,7 @@ class Oidc4VciService(
         // Sign JWT (in production, use KMS to sign)
         val signingInput = "$headerBase64.$payloadBase64".toByteArray(Charsets.UTF_8)
         val signResult = kms.sign(KeyId(keyId), signingInput)
-        val signature =
+        val rawSignature =
             when (signResult) {
                 is SignResult.Success -> signResult.signature
                 is SignResult.Failure.KeyNotFound -> throw IllegalStateException("KMS signing failed: Key not found: ${signResult.keyId}")
@@ -1170,6 +1214,7 @@ class Oidc4VciService(
                 )
                 is SignResult.Failure.Error -> throw IllegalStateException("KMS signing failed: ${signResult.reason}")
             }
+        val signature = ensureJwsSignatureFormat(rawSignature, alg)
         val signatureBase64 =
             Base64
                 .getUrlEncoder()
@@ -1177,6 +1222,36 @@ class Oidc4VciService(
                 .encodeToString(signature)
 
         return "$headerBase64.$payloadBase64.$signatureBase64"
+    }
+
+    /**
+     * Transcodes ECDSA ASN.1 DER signatures to IEEE P1363 (`r || s`) as required by RFC 7518 §3.4.
+     * Signatures already in P1363 form (and non-ECDSA algorithms such as EdDSA/RS256) pass through.
+     */
+    private fun ensureJwsSignatureFormat(
+        signature: ByteArray,
+        jwsAlg: String,
+    ): ByteArray {
+        val fieldSize =
+            when (jwsAlg.uppercase()) {
+                "ES256", "ES256K" -> 32
+                "ES384" -> 48
+                "ES512" -> 66
+                else -> return signature
+            }
+        val expectedLength = fieldSize * 2
+        return when {
+            signature.size == expectedLength -> signature
+            org.trustweave.kms.util.EcdsaSignatureCodec
+                .isDer(signature) ->
+                org.trustweave.kms.util.EcdsaSignatureCodec
+                    .derToP1363(signature, fieldSize)
+            else ->
+                throw IllegalStateException(
+                    "ECDSA signature for $jwsAlg is neither IEEE P1363 ($expectedLength bytes) " +
+                        "nor ASN.1 DER (got ${signature.size} bytes)",
+                )
+        }
     }
 
     /**

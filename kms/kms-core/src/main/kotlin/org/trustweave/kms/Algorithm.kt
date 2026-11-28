@@ -166,6 +166,8 @@ sealed class Algorithm(
     override fun toString(): String = name
 
     companion object {
+        private val INVALID_CUSTOM_NAME_REGEX = Regex("[^a-zA-Z0-9_-]")
+
         /**
          * Standard algorithm names that are recognized.
          * Used to prevent custom algorithms from conflicting with standard ones.
@@ -219,7 +221,7 @@ sealed class Algorithm(
                         return null
                     }
                     // Custom algorithm - validate name is not empty and doesn't contain invalid characters
-                    if (name.isBlank() || name.contains(Regex("[^a-zA-Z0-9_-]"))) {
+                    if (name.isBlank() || name.contains(INVALID_CUSTOM_NAME_REGEX)) {
                         return null
                     }
                     Custom(name)

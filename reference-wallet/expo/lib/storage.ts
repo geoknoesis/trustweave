@@ -1,13 +1,13 @@
 /**
  * Storage adapter for the Expo wallet.
  *
- * Holder identity (small JSON with did + key bytes), accepted issuers,
- * preferences, and the credential INDEX live in expo-secure-store
- * (Keychain on iOS, EncryptedSharedPreferences on Android).
+ * Holder identity (small JSON with did + private key bytes) lives in
+ * expo-secure-store (Keychain on iOS, EncryptedSharedPreferences on Android).
  *
- * Credential payloads (VC-JWT, SD-JWT VC, VC-LD JSON) and activity history
- * live in AsyncStorage so embedded portraits or history logs never exceed
- * SecureStore's ~2KB Android per-item limit.
+ * Credential index, accepted issuers, credential payloads (VC-JWT, SD-JWT VC,
+ * VC-LD JSON), preferences, and activity history live in AsyncStorage so
+ * Android's ~2 KB SecureStore per-key limit never blocks growing wallets
+ * (transparently migrating legacy SecureStore entries on first read).
  */
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import { Platform } from 'react-native'
@@ -102,12 +102,22 @@ export async function saveHolder(holder: HolderIdentity): Promise<void> {
 }
 
 async function loadIndex(): Promise<IndexEntry[]> {
-  const raw = await store.getItemAsync(INDEX_KEY)
-  return raw ? (JSON.parse(raw) as IndexEntry[]) : []
+  const fromAsync = await AsyncStorage.getItem(INDEX_KEY)
+  if (fromAsync !== null) {
+    return JSON.parse(fromAsync) as IndexEntry[]
+  }
+  // Transparent one-time migration from SecureStore to avoid Android's ~2 KB per-key cap.
+  const legacy = await store.getItemAsync(INDEX_KEY)
+  if (legacy) {
+    await AsyncStorage.setItem(INDEX_KEY, legacy)
+    await store.deleteItemAsync(INDEX_KEY).catch(() => {})
+    return JSON.parse(legacy) as IndexEntry[]
+  }
+  return []
 }
 
 async function saveIndex(entries: IndexEntry[]): Promise<void> {
-  await store.setItemAsync(INDEX_KEY, JSON.stringify(entries))
+  await AsyncStorage.setItem(INDEX_KEY, JSON.stringify(entries))
 }
 
 async function loadCredentialBody(id: string): Promise<string | null> {
@@ -147,7 +157,7 @@ export async function addCredential(cred: StoredCredential): Promise<void> {
   await saveCredentialBody(cred.id, cred.credential)
   const index = await loadIndex()
   const { credential: _, ...meta } = cred
-  index.push(meta)
+  index.unshift(meta)
   await saveIndex(index)
 }
 
@@ -170,7 +180,8 @@ export async function upsertCredential(
     const idx = index.findIndex((c) => c.id === existing.id)
     if (idx >= 0) {
       const { credential: _, ...meta } = updated
-      index[idx] = meta
+      index.splice(idx, 1)
+      index.unshift(meta)
       await saveIndex(index)
     }
     return { credential: updated, replaced: true }
@@ -187,9 +198,18 @@ export async function deleteCredential(id: string): Promise<void> {
 
 export async function loadAcceptedIssuers(): Promise<string[]> {
   try {
-    const raw = await store.getItemAsync(ACCEPTED_ISSUERS_KEY)
-    if (!raw) return []
-    return sanitizeAcceptedIssuers(JSON.parse(raw))
+    const fromAsync = await AsyncStorage.getItem(ACCEPTED_ISSUERS_KEY)
+    if (fromAsync !== null) {
+      return sanitizeAcceptedIssuers(JSON.parse(fromAsync))
+    }
+    // Transparent one-time migration from SecureStore to avoid Android's ~2 KB per-key cap.
+    const legacy = await store.getItemAsync(ACCEPTED_ISSUERS_KEY)
+    if (legacy) {
+      await AsyncStorage.setItem(ACCEPTED_ISSUERS_KEY, legacy)
+      await store.deleteItemAsync(ACCEPTED_ISSUERS_KEY).catch(() => {})
+      return sanitizeAcceptedIssuers(JSON.parse(legacy))
+    }
+    return []
   } catch {
     return []
   }
@@ -197,13 +217,13 @@ export async function loadAcceptedIssuers(): Promise<string[]> {
 
 export async function addAcceptedIssuer(did: string): Promise<string[]> {
   const next = withAcceptedIssuer(await loadAcceptedIssuers(), did)
-  await store.setItemAsync(ACCEPTED_ISSUERS_KEY, JSON.stringify(next))
+  await AsyncStorage.setItem(ACCEPTED_ISSUERS_KEY, JSON.stringify(next))
   return next
 }
 
 export async function removeAcceptedIssuer(did: string): Promise<string[]> {
   const next = (await loadAcceptedIssuers()).filter((item) => item !== did)
-  await store.setItemAsync(ACCEPTED_ISSUERS_KEY, JSON.stringify(next))
+  await AsyncStorage.setItem(ACCEPTED_ISSUERS_KEY, JSON.stringify(next))
   return next
 }
 
@@ -256,8 +276,10 @@ export async function savePreferences(patch: Partial<WalletPreferences>): Promis
 export async function resetWallet(): Promise<void> {
   const index = await loadIndex()
   await Promise.all(index.map((c) => deleteCredentialBody(c.id)))
-  await store.deleteItemAsync(INDEX_KEY)
+  await AsyncStorage.removeItem(INDEX_KEY)
+  await store.deleteItemAsync(INDEX_KEY).catch(() => {})
   await store.deleteItemAsync(HOLDER_KEY)
-  await store.deleteItemAsync(ACCEPTED_ISSUERS_KEY)
+  await AsyncStorage.removeItem(ACCEPTED_ISSUERS_KEY)
+  await store.deleteItemAsync(ACCEPTED_ISSUERS_KEY).catch(() => {})
   await AsyncStorage.removeItem(ACTIVITY_KEY)
 }

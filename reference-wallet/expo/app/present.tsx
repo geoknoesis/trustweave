@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Pressable,
@@ -9,13 +9,15 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native'
-import { useFocusEffect, useRouter } from 'expo-router'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { useFocusEffect, useNavigation, useRouter } from 'expo-router'
 import { Ionicons } from '@expo/vector-icons'
 import { CredentialLibraryCard } from '@/components/CredentialLibraryCard'
 import { VerifierQrScanner, VerifierQrScannerButton } from '@/components/VerifierQrScanner'
 import { NfcVerifierScanButton } from '@/components/NfcVerifierScanButton'
 import { confirmSensitiveAction } from '@/lib/biometrics'
 import { extractClaimsForDisplay } from '@/lib/credentialClaims'
+import { isUserAbortError } from '@/lib/fetchWithTimeout'
 import { haptics } from '@/lib/haptics'
 import { shortDidFingerprint } from '@/lib/issuerTrust'
 import {
@@ -41,7 +43,9 @@ import {
   useWalletTheme,
 } from '@/lib/credentialDisplay'
 import {
+  analyzeVerifierIdentity,
   credentialMatchesRequest,
+  isClaimRequested,
   type PresentationRequestParams,
   type PresentationRequestQrPayload,
 } from '@/lib/presentationRequestQr'
@@ -100,6 +104,8 @@ export function formatRequesterLabel(
 export default function PresentScreen() {
   const t = useWalletTheme()
   const router = useRouter()
+  const navigation = useNavigation()
+  const insets = useSafeAreaInsets()
   const [state, setState] = useState<WalletState | null>(null)
   const [prefs, setPrefs] = useState<WalletPreferences | null>(null)
   const [creds, setCreds] = useState<StoredCredential[]>([])
@@ -114,8 +120,52 @@ export default function PresentScreen() {
   const [showTechChecks, setShowTechChecks] = useState(false)
   const [showErrorTech, setShowErrorTech] = useState(false)
 
+  const abortRef = useRef<AbortController | null>(null)
+  const phaseRef = useRef<Phase>('scan')
+  const requestRef = useRef<PresentationRequestParams | null>(null)
+  const declineSentRef = useRef(false)
+
+  phaseRef.current = phase
+  requestRef.current = request
+
+  const sendDeclineIfPending = useCallback(() => {
+    if (
+      phaseRef.current === 'consent' &&
+      !declineSentRef.current &&
+      requestRef.current?.responseUri
+    ) {
+      declineSentRef.current = true
+      void notifyDirectPostDeclined(requestRef.current.responseUri, requestRef.current.state)
+    }
+  }, [])
+
+  // Trigger direct_post decline notification when exiting consent via header Back / swipe-back or unmount.
+  useEffect(() => {
+    const nav = navigation as unknown as {
+      addListener?: (event: string, cb: () => void) => () => void
+    }
+    const unsub = nav.addListener?.('beforeRemove', () => {
+      sendDeclineIfPending()
+    })
+    return () => {
+      unsub?.()
+      sendDeclineIfPending()
+      abortRef.current?.abort()
+      abortRef.current = null
+    }
+  }, [navigation, sendDeclineIfPending])
+
+  const cancelLoadingRequest = useCallback(() => {
+    abortRef.current?.abort()
+    abortRef.current = null
+    setStatus({ kind: 'idle' })
+  }, [])
+
   const onVerifierScanned = useCallback(
     async (qr: PresentationRequestQrPayload, preferredCredId?: string | null) => {
+      abortRef.current?.abort()
+      const controller = typeof AbortController === 'function' ? new AbortController() : null
+      abortRef.current = controller
       setScannerOpen(false)
       setShowErrorTech(false)
       setStatus({ kind: 'loadingRequest' })
@@ -132,7 +182,9 @@ export default function PresentScreen() {
           qr.presentationRequest ??
           (await fetchPresentationRequestFromQr(qr, demoBackendBaseUrl || undefined, {
             developerMode: currentPrefs.developerMode,
+            signal: controller?.signal,
           }))
+        if (controller?.signal.aborted) return
         const allowsVcLd = req.responseMode === 'direct_post' || Boolean(req.responseUri)
         const matching = freshCreds.filter(
           (c) =>
@@ -160,6 +212,7 @@ export default function PresentScreen() {
           preferredCredId && matching.some((c) => c.id === preferredCredId)
             ? preferredCredId
             : matching[0].id
+        declineSentRef.current = false
         setVerifierQr(qr)
         setRequest(req)
         setSelectedId(chosen)
@@ -167,8 +220,15 @@ export default function PresentScreen() {
         setPhase('consent')
         setStatus({ kind: 'idle' })
       } catch (e) {
+        if (isUserAbortError(e) || controller?.signal.aborted) {
+          return
+        }
         haptics.error()
         setStatus({ kind: 'error', error: mapUserFriendlyError(e, 'Could not start sharing') })
+      } finally {
+        if (abortRef.current === controller) {
+          abortRef.current = null
+        }
       }
     },
     [],
@@ -190,15 +250,18 @@ export default function PresentScreen() {
     }, [onVerifierScanned]),
   )
 
-  // Privacy-first default: start optional selectively disclosable claims OFF so users consciously choose what to share.
+  // Pre-select matching requested claims from presentation_definition; keep non-requested claims OFF by default.
   useEffect(() => {
     if (!selectedId) return
     const c = creds.find((x) => x.id === selectedId)
     if (!c) return
     const init: Record<string, boolean> = {}
-    for (const n of c.selectivelyDisclosable) init[n] = false
+    const requestedFields = request?.requestedFields
+    for (const n of c.selectivelyDisclosable) {
+      init[n] = isClaimRequested(n, requestedFields)
+    }
     setDisclose(init)
-  }, [selectedId, creds])
+  }, [selectedId, creds, request?.requestedFields])
 
   const matchingCreds = useMemo(() => {
     if (!state) return []
@@ -225,10 +288,27 @@ export default function PresentScreen() {
   }, [phase, matchingCreds, selectedId, preferredId])
 
   const selected = matchingCreds.find((c) => c.id === selectedId)
+  const preferredCred = useMemo(
+    () => (preferredId ? creds.find((c) => c.id === preferredId) ?? null : null),
+    [creds, preferredId],
+  )
   const selectedExpired = selected ? credentialTrustBadge(selected).label === 'Expired' : false
   const shareableClaims = useMemo(
     () => (selected && selected.format === 'vc+sd-jwt' ? extractShareableClaimDetails(selected) : []),
     [selected],
+  )
+  const requestedClaimSet = useMemo(() => {
+    const set = new Set<string>()
+    for (const item of shareableClaims) {
+      if (isClaimRequested(item.name, request?.requestedFields)) {
+        set.add(item.name)
+      }
+    }
+    return set
+  }, [shareableClaims, request?.requestedFields])
+  const missingRequestedClaims = useMemo(
+    () => shareableClaims.filter((c) => requestedClaimSet.has(c.name) && !disclose[c.name]),
+    [shareableClaims, requestedClaimSet, disclose],
   )
   const fullSharePreviewClaims = useMemo(
     () =>
@@ -244,6 +324,15 @@ export default function PresentScreen() {
   const totalCount = shareableClaims.length
   const hiddenCount = totalCount - sharedCount
   const requesterName = formatRequesterLabel(verifierQr, request)
+  const verifierIdentity = useMemo(
+    () => analyzeVerifierIdentity(verifierQr, request),
+    [verifierQr, request],
+  )
+  const isSingleUseDirectPost = Boolean(
+    request?.responseMode === 'direct_post' ||
+      request?.responseUri ||
+      verifierQr?.verifyEndpoint?.includes('/oid4vp/response/'),
+  )
   const humanizedAcceptedTypes = useMemo(
     () => (request?.acceptedTypes ?? []).map(humanizeCredentialTitle),
     [request?.acceptedTypes],
@@ -309,11 +398,12 @@ export default function PresentScreen() {
 
     try {
       setStatus({ kind: 'buildingVp' })
+      // Use the already-consented request object — never re-fetch after consent!
       const [req, backendIssuers] = await Promise.all([
-        verifierQr.presentationRequest
-          ? Promise.resolve(verifierQr.presentationRequest)
-          : request?.responseMode === 'direct_post' || request?.responseUri
-            ? Promise.resolve(request)
+        request
+          ? Promise.resolve(request)
+          : verifierQr.presentationRequest
+            ? Promise.resolve(verifierQr.presentationRequest)
             : fetchPresentationRequestFromQr(verifierQr, demoBackendBaseUrl || undefined, {
                 developerMode: prefs?.developerMode,
               }),
@@ -331,6 +421,7 @@ export default function PresentScreen() {
         { backendIssuers, verifierLabel: requesterName },
       )
       setStatus({ kind: 'submitting' })
+      declineSentRef.current = true
       const response = await submitPresentationToVerifier(
         verifierQr,
         vp,
@@ -401,13 +492,14 @@ export default function PresentScreen() {
   const canShare = Boolean(selected && isCredentialBoundToHolder(selected, state.holder.did))
   const inFlight =
     status.kind === 'loadingRequest' || status.kind === 'buildingVp' || status.kind === 'submitting'
+  const scrollContainerStyle = [s.container, { paddingBottom: Math.max(36, insets.bottom + 20) }]
 
   // Dedicated full-screen outcome view after sharing completes (no leftover consent switches!).
   if (phase === 'done' && status.kind === 'done') {
     const ok = status.response.valid
     const failedChecks = status.response.checks.filter((c) => !c.passed)
     return (
-      <ScrollView style={[s.flex, { backgroundColor: t.bg }]} contentContainerStyle={s.container}>
+      <ScrollView style={[s.flex, { backgroundColor: t.bg }]} contentContainerStyle={scrollContainerStyle}>
         <View style={[s.outcomeCard, { backgroundColor: t.surface, borderColor: t.border }, t.shadow]}>
           <View style={[s.outcomeIcon, { backgroundColor: ok ? t.successBg : t.dangerBg }]}>
             <Ionicons
@@ -416,7 +508,7 @@ export default function PresentScreen() {
               color={ok ? t.success : t.danger}
             />
           </View>
-          <Text style={[s.outcomeTitle, { color: t.text }]}>
+          <Text style={[s.outcomeTitle, { color: t.text }]} accessibilityRole="header">
             {ok ? 'Shared & verified' : 'Verification failed'}
           </Text>
           <Text style={[s.outcomeSub, { color: t.textMuted }]}>
@@ -542,17 +634,49 @@ export default function PresentScreen() {
   if (phase === 'scan') {
     return (
       <>
-        <ScrollView style={[s.flex, { backgroundColor: t.bg }]} contentContainerStyle={s.container}>
+        <ScrollView style={[s.flex, { backgroundColor: t.bg }]} contentContainerStyle={scrollContainerStyle}>
           {status.kind === 'loadingRequest' ? (
             <View style={[s.loadingCard, { backgroundColor: t.surface, borderColor: t.border }, t.shadow]}>
               <ActivityIndicator color={t.primary} size="large" />
-              <Text style={[s.scanTitle, { color: t.text }]}>Reading verification request…</Text>
+              <Text style={[s.scanTitle, { color: t.text }]} accessibilityRole="header">
+                Reading verification request…
+              </Text>
               <Text style={[s.muted, { color: t.textMuted }]}>
                 Checking what the requester is asking for before you review anything.
               </Text>
+              <TouchableOpacity
+                style={[s.cancelLoadingBtn, { borderColor: t.border }]}
+                onPress={cancelLoadingRequest}
+                accessibilityRole="button"
+                accessibilityLabel="Cancel reading verification request"
+              >
+                <Text style={[s.outlineBtnText, { color: t.textMuted }]}>Cancel</Text>
+              </TouchableOpacity>
             </View>
           ) : (
             <>
+              {preferredCred ? (
+                <View style={[s.selectedPrefBanner, { backgroundColor: t.infoBg, borderColor: t.primary }]}>
+                  <Ionicons name="card-outline" size={18} color={t.primary} />
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <Text style={[s.selectedPrefLabel, { color: t.primary }]}>SELECTED CREDENTIAL</Text>
+                    <Text style={[s.selectedPrefTitle, { color: t.text }]} numberOfLines={1}>
+                      {humanizeCredentialTitle(preferredCred.preview.title)}
+                      {preferredCred.preview.subtitle ? ` · ${preferredCred.preview.subtitle}` : ''}
+                    </Text>
+                  </View>
+                  <Pressable
+                    onPress={() => setPreferredId(null)}
+                    hitSlop={8}
+                    style={s.clearPrefBtn}
+                    accessibilityRole="button"
+                    accessibilityLabel="Clear pre-selected credential"
+                  >
+                    <Ionicons name="close-circle" size={18} color={t.textMuted} />
+                  </Pressable>
+                </View>
+              ) : null}
+
               <Text style={[s.heroSub, { color: t.textMuted, marginTop: 0 }]}>
                 Point your camera at a verification QR code, or hold your phone near an NFC reader.
               </Text>
@@ -561,7 +685,9 @@ export default function PresentScreen() {
                 <View style={[s.emptyIconCircle, { backgroundColor: t.infoBg }]}>
                   <Ionicons name="shield-checkmark-outline" size={34} color={t.primary} />
                 </View>
-                <Text style={[s.scanTitle, { color: t.text }]}>Connect to requester</Text>
+                <Text style={[s.scanTitle, { color: t.text }]} accessibilityRole="header">
+                  Connect to requester
+                </Text>
                 <Text style={[s.muted, { color: t.textMuted }]}>
                   You will review and approve every detail before anything leaves your phone.
                 </Text>
@@ -579,7 +705,11 @@ export default function PresentScreen() {
               </View>
 
               {status.kind === 'error' ? (
-                <View style={[s.errorPanel, { backgroundColor: t.dangerBg, borderColor: t.danger }]}>
+                <View
+                  style={[s.errorPanel, { backgroundColor: t.dangerBg, borderColor: t.danger }]}
+                  accessibilityRole="alert"
+                  accessibilityLiveRegion="polite"
+                >
                   <Text style={[s.errorTitle, { color: t.danger }]}>{status.error.title}</Text>
                   <Text style={[s.errorMessage, { color: t.text }]}>{status.error.message}</Text>
                   <Text style={[s.errorHint, { color: t.textMuted }]}>{status.error.nextStep}</Text>
@@ -636,13 +766,43 @@ export default function PresentScreen() {
     )
   }
 
+  const hasPartialRequested = requestedClaimSet.size > 0 && requestedClaimSet.size < totalCount
+  const isAllSelected = totalCount > 0 && sharedCount === totalCount
+  const isMinimalSelected =
+    totalCount > 0 &&
+    !isAllSelected &&
+    (hasPartialRequested
+      ? shareableClaims.every((c) => Boolean(disclose[c.name]) === requestedClaimSet.has(c.name))
+      : sharedCount === 0)
+
   return (
-    <ScrollView style={[s.flex, { backgroundColor: t.bg }]} contentContainerStyle={s.container}>
+    <ScrollView style={[s.flex, { backgroundColor: t.bg }]} contentContainerStyle={scrollContainerStyle}>
       <View style={[s.requesterCard, { backgroundColor: t.infoBg, borderColor: t.primary }]}>
         <Ionicons name="business-outline" size={22} color={t.primary} />
         <View style={{ flex: 1, gap: 4 }}>
-          <Text style={[s.requesterLabel, { color: t.primary }]}>REQUESTED BY</Text>
+          <Text style={[s.requesterLabel, { color: t.primary }]} accessibilityRole="header">
+            REQUESTED BY
+          </Text>
           <Text style={[s.requesterName, { color: t.text }]}>{requesterName}</Text>
+          {verifierIdentity.destinationHost ? (
+            <View style={s.destRow}>
+              <Ionicons
+                name={verifierIdentity.isInsecureTransport ? 'lock-open-outline' : 'lock-closed-outline'}
+                size={13}
+                color={verifierIdentity.isInsecureTransport ? t.danger : t.success}
+              />
+              <Text
+                style={[
+                  s.requesterDest,
+                  { color: verifierIdentity.isInsecureTransport ? t.danger : t.textMuted },
+                ]}
+              >
+                Sends to: {verifierIdentity.isInsecureTransport ? 'http://' : 'https://'}
+                {verifierIdentity.destinationHost}
+                {verifierIdentity.isInsecureTransport ? ' (unencrypted)' : ''}
+              </Text>
+            </View>
+          ) : null}
           {request?.purpose ? (
             <Text style={[s.requesterPurpose, { color: t.text }]}>{request.purpose}</Text>
           ) : null}
@@ -651,21 +811,50 @@ export default function PresentScreen() {
               Accepts: {humanizedAcceptedTypes.join(', ')}
             </Text>
           ) : null}
+          {verifierIdentity.isSelfAsserted ? (
+            <Text style={[s.selfAssertedNote, { color: t.textMuted }]}>
+              Self-asserted requester ({shortDidFingerprint(request?.verifier ?? '')}) — verify you recognize the destination host before sharing.
+            </Text>
+          ) : null}
         </View>
       </View>
 
-      <Text style={[s.sectionLabel, { color: t.textMuted }]}>CREDENTIAL TO SHARE</Text>
+      {verifierIdentity.hostMismatch ? (
+        <View
+          style={[s.errorPanel, { backgroundColor: t.dangerBg, borderColor: t.danger }]}
+          accessibilityRole="alert"
+          accessibilityLiveRegion="polite"
+        >
+          <View style={s.warnHead}>
+            <Ionicons name="warning-outline" size={18} color={t.danger} />
+            <Text style={[s.errorTitle, { color: t.danger }]}>Destination domain mismatch</Text>
+          </View>
+          <Text style={[s.errorMessage, { color: t.text }]}>
+            This requester identifies as {verifierIdentity.clientIdHost}, but your credential will be sent to{' '}
+            {verifierIdentity.destinationHost}. Only continue if you trust {verifierIdentity.destinationHost}.
+          </Text>
+        </View>
+      ) : null}
+
+      <Text style={[s.sectionLabel, { color: t.textMuted }]} accessibilityRole="header">
+        CREDENTIAL TO SHARE
+      </Text>
       {matchingCreds.map((c) => (
         <CredentialLibraryCard
           key={c.id}
           cred={c}
           selected={selectedId === c.id}
           onPress={() => setSelectedId(c.id)}
+          accessibilityHint="Selects this credential to share"
         />
       ))}
 
       {selectedExpired ? (
-        <View style={[s.errorPanel, { backgroundColor: t.warningBg, borderColor: t.warning }]}>
+        <View
+          style={[s.errorPanel, { backgroundColor: t.warningBg, borderColor: t.warning }]}
+          accessibilityRole="alert"
+          accessibilityLiveRegion="polite"
+        >
           <Text style={[s.errorTitle, { color: t.warning }]}>Credential expired</Text>
           <Text style={[s.errorMessage, { color: t.text }]}>
             This credential has passed its expiration date. The requester may reject it until the issuer reissues a fresh copy.
@@ -677,7 +866,7 @@ export default function PresentScreen() {
         <View style={[s.card, { backgroundColor: t.surface, borderColor: t.border }]}>
           <View style={s.shareHeader}>
             <View style={{ flex: 1 }}>
-              <Text style={[s.sectionLabel, { color: t.textMuted, marginTop: 0 }]}>
+              <Text style={[s.sectionLabel, { color: t.textMuted, marginTop: 0 }]} accessibilityRole="header">
                 CHOOSE WHAT TO SHARE
               </Text>
               <Text style={[s.shareExplainer, { color: t.textMuted }]}>
@@ -695,20 +884,40 @@ export default function PresentScreen() {
             </View>
             <View style={s.chipGroup}>
               <Pressable
-                style={[s.chip, { borderColor: t.border, backgroundColor: t.surfaceElevated }]}
+                style={[
+                  s.chip,
+                  isMinimalSelected
+                    ? { borderColor: t.primary, backgroundColor: t.infoBg }
+                    : { borderColor: t.border, backgroundColor: t.surfaceElevated },
+                ]}
                 hitSlop={6}
                 onPress={() => {
                   haptics.selection()
                   const next: Record<string, boolean> = {}
-                  for (const item of shareableClaims) next[item.name] = false
+                  for (const item of shareableClaims) {
+                    next[item.name] = hasPartialRequested ? requestedClaimSet.has(item.name) : false
+                  }
                   setDisclose(next)
                 }}
                 accessibilityRole="button"
+                accessibilityState={{ selected: isMinimalSelected }}
+                accessibilityLabel={
+                  hasPartialRequested
+                    ? 'Select minimal requested details only'
+                    : 'Select minimal details (hide all optional details)'
+                }
               >
-                <Text style={[s.chipText, { color: t.textMuted }]}>Minimal</Text>
+                <Text style={[s.chipText, { color: isMinimalSelected ? t.primary : t.textMuted }]}>
+                  Minimal
+                </Text>
               </Pressable>
               <Pressable
-                style={[s.chip, { borderColor: t.primary, backgroundColor: t.infoBg }]}
+                style={[
+                  s.chip,
+                  isAllSelected
+                    ? { borderColor: t.primary, backgroundColor: t.infoBg }
+                    : { borderColor: t.border, backgroundColor: t.surfaceElevated },
+                ]}
                 hitSlop={6}
                 onPress={() => {
                   haptics.selection()
@@ -717,14 +926,44 @@ export default function PresentScreen() {
                   setDisclose(next)
                 }}
                 accessibilityRole="button"
+                accessibilityState={{ selected: isAllSelected }}
+                accessibilityLabel="Select all shareable details"
               >
-                <Text style={[s.chipText, { color: t.primary }]}>All</Text>
+                <Text style={[s.chipText, { color: isAllSelected ? t.primary : t.textMuted }]}>All</Text>
               </Pressable>
             </View>
           </View>
 
+          {missingRequestedClaims.length > 0 ? (
+            <View
+              style={[s.inlineWarnBox, { backgroundColor: t.warningBg, borderColor: t.warning }]}
+              accessibilityRole="alert"
+              accessibilityLiveRegion="polite"
+            >
+              <Ionicons name="alert-circle-outline" size={16} color={t.warning} />
+              <Text style={[s.inlineWarnText, { color: t.text }]}>
+                Requested {missingRequestedClaims.length === 1 ? 'detail' : 'details'} turned off (
+                {missingRequestedClaims.map((c) => c.label).join(', ')}). The verifier may reject this
+                presentation if required details are hidden.
+              </Text>
+            </View>
+          ) : sharedCount === 0 && isSingleUseDirectPost ? (
+            <View
+              style={[s.inlineWarnBox, { backgroundColor: t.warningBg, borderColor: t.warning }]}
+              accessibilityRole="alert"
+              accessibilityLiveRegion="polite"
+            >
+              <Ionicons name="alert-circle-outline" size={16} color={t.warning} />
+              <Text style={[s.inlineWarnText, { color: t.text }]}>
+                No details are selected. This verification link is single-use — submitting 0 details may be
+                rejected by the verifier.
+              </Text>
+            </View>
+          ) : null}
+
           {shareableClaims.map((item, idx) => {
             const on = Boolean(disclose[item.name])
+            const isRequested = requestedClaimSet.has(item.name)
             return (
               <Pressable
                 key={item.name}
@@ -741,10 +980,17 @@ export default function PresentScreen() {
                 }}
                 accessibilityRole="switch"
                 accessibilityState={{ checked: on }}
-                accessibilityLabel={`${item.label}${item.value ? `: ${item.value}` : ''}`}
+                accessibilityLabel={`${item.label}${isRequested ? ', requested' : ''}${item.value ? `: ${item.value}` : ''}`}
               >
                 <View style={{ flex: 1, gap: 2 }}>
-                  <Text style={[s.claimLabel, { color: t.text }]}>{item.label}</Text>
+                  <View style={s.claimLabelRow}>
+                    <Text style={[s.claimLabel, { color: t.text }]}>{item.label}</Text>
+                    {isRequested ? (
+                      <View style={[s.requestedBadge, { backgroundColor: t.infoBg }]}>
+                        <Text style={[s.requestedBadgeText, { color: t.info }]}>Requested</Text>
+                      </View>
+                    ) : null}
+                  </View>
                   <Text style={[s.claimValue, { color: on ? t.text : t.textMuted }]} numberOfLines={2}>
                     {item.value ?? 'Included in credential'}
                   </Text>
@@ -759,6 +1005,8 @@ export default function PresentScreen() {
                     setDisclose((prev) => ({ ...prev, [item.name]: v }))
                   }}
                   trackColor={{ false: t.border, true: t.success }}
+                  accessible={false}
+                  importantForAccessibility="no"
                 />
               </Pressable>
             )
@@ -766,7 +1014,7 @@ export default function PresentScreen() {
         </View>
       ) : selected ? (
         <View style={[s.card, { backgroundColor: t.surface, borderColor: t.border }]}>
-          <Text style={[s.sectionLabel, { color: t.textMuted, marginTop: 0 }]}>
+          <Text style={[s.sectionLabel, { color: t.textMuted, marginTop: 0 }]} accessibilityRole="header">
             DETAILS THAT WILL BE SHARED
           </Text>
           <Text style={[s.shareExplainer, { color: t.textMuted }]}>
@@ -802,7 +1050,11 @@ export default function PresentScreen() {
       ) : null}
 
       {status.kind === 'error' ? (
-        <View style={[s.errorPanel, { backgroundColor: t.dangerBg, borderColor: t.danger }]}>
+        <View
+          style={[s.errorPanel, { backgroundColor: t.dangerBg, borderColor: t.danger }]}
+          accessibilityRole="alert"
+          accessibilityLiveRegion="polite"
+        >
           <Text style={[s.errorTitle, { color: t.danger }]}>{status.error.title}</Text>
           <Text style={[s.errorMessage, { color: t.text }]}>{status.error.message}</Text>
           <Text style={[s.errorHint, { color: t.textMuted }]}>{status.error.nextStep}</Text>
@@ -875,9 +1127,7 @@ export default function PresentScreen() {
       <TouchableOpacity
         style={[s.outlineBtn, { borderColor: t.border }]}
         onPress={() => {
-          if (request?.responseUri) {
-            void notifyDirectPostDeclined(request.responseUri, request.state)
-          }
+          sendDeclineIfPending()
           resetFlow()
           if (router.canDismiss()) router.dismissAll()
           router.replace('/')
@@ -918,6 +1168,31 @@ const s = StyleSheet.create({
     borderWidth: 1,
     marginTop: 24,
   },
+  cancelLoadingBtn: {
+    minHeight: 44,
+    paddingHorizontal: 24,
+    borderRadius: 999,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 6,
+  },
+  selectedPrefBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  selectedPrefLabel: { fontSize: 10, fontWeight: '700', letterSpacing: 0.6 },
+  selectedPrefTitle: { fontSize: 14, fontWeight: '600' },
+  clearPrefBtn: {
+    width: 36,
+    height: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   emptyIconCircle: {
     width: 70,
     height: 70,
@@ -945,8 +1220,12 @@ const s = StyleSheet.create({
   },
   requesterLabel: { fontSize: 11, fontWeight: '700', letterSpacing: 0.6 },
   requesterName: { fontSize: 17, fontWeight: '700' },
+  destRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  requesterDest: { fontSize: 12, fontWeight: '600', flex: 1 },
   requesterPurpose: { fontSize: 14, lineHeight: 20, fontWeight: '500' },
   requesterMeta: { fontSize: 13 },
+  selfAssertedNote: { fontSize: 12, lineHeight: 17, marginTop: 2 },
+  warnHead: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   sectionLabel: { fontSize: 11, fontWeight: '700', letterSpacing: 0.6, marginTop: 4 },
   card: { borderRadius: 14, padding: 16, gap: 10, borderWidth: 1 },
   shareHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
@@ -974,10 +1253,19 @@ const s = StyleSheet.create({
     paddingVertical: 8,
     borderRadius: 999,
     borderWidth: 1,
-    minHeight: 40,
+    minHeight: 44,
     justifyContent: 'center',
   },
   chipText: { fontSize: 13, fontWeight: '700' },
+  inlineWarnBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    padding: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  inlineWarnText: { flex: 1, fontSize: 12, lineHeight: 17 },
   claimToggleRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -985,7 +1273,14 @@ const s = StyleSheet.create({
     paddingVertical: 12,
     minHeight: 60,
   },
+  claimLabelRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
   claimLabel: { fontSize: 15, fontWeight: '600' },
+  requestedBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  requestedBadgeText: { fontSize: 10, fontWeight: '700' },
   claimValue: { fontSize: 14 },
   claimState: { fontSize: 11, fontWeight: '600', marginTop: 2 },
   readonlyList: { gap: 8, marginTop: 4 },

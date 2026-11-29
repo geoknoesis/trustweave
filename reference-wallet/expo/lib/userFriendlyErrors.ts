@@ -90,6 +90,9 @@ export function mapUserFriendlyError(err: unknown, fallbackTitle = 'Something we
   if (
     lower.includes('verification request has expired') ||
     lower.includes('session has expired') ||
+    lower.includes('session expired') ||
+    lower.includes('request expired') ||
+    lower.includes('request has expired') ||
     lower.includes('request has already been used') ||
     (lower.includes('verification') && lower.includes('already been used'))
   ) {
@@ -113,7 +116,27 @@ export function mapUserFriendlyError(err: unknown, fallbackTitle = 'Something we
     )
   }
 
-  // 2. Network & timeout errors
+  // 2. TLS / SSL certificate errors (check before generic network failure)
+  if (
+    lower.includes('certificate') ||
+    lower.includes('err_cert') ||
+    lower.includes('cert_') ||
+    lower.includes('ssl') ||
+    lower.includes('tls') ||
+    lower.includes('self signed') ||
+    lower.includes('self-signed') ||
+    lower.includes('trust anchor') ||
+    lower.includes('handshake') ||
+    lower.includes('nsurlerrordomain -1202')
+  ) {
+    return withDetail(
+      'Secure connection failed',
+      'This server’s security certificate could not be verified, so the wallet refused to connect.',
+      'Check your device’s date and time, avoid untrusted Wi‑Fi networks, or contact the organization.',
+    )
+  }
+
+  // 3. Network & timeout errors
   if (
     lower.includes('network request failed') ||
     lower.includes('failed to fetch') ||

@@ -36,7 +36,7 @@ export default function TabsLayout() {
           backgroundColor: t.surface,
           borderTopColor: t.border,
           paddingTop: 4,
-          height: 58 + insets.bottom,
+          minHeight: 58 + insets.bottom,
           paddingBottom: Math.max(insets.bottom, 6),
         },
         tabBarLabelStyle: {

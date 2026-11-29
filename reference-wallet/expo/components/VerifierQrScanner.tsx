@@ -1,13 +1,14 @@
-import { useRef } from 'react'
-import { ActivityIndicator, Alert, Linking, StyleSheet, Text, TouchableOpacity } from 'react-native'
+import { useEffect, useState } from 'react'
+import { ActivityIndicator, Linking, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
 import { Ionicons } from '@expo/vector-icons'
 import {
   parsePresentationRequestQr,
   type PresentationRequestQrPayload,
 } from '@/lib/presentationRequestQr'
-import { explainPublicVerificationUrlMisscan, parsePublicVerificationUrl } from '@/lib/publicVerificationUrl'
+import { parsePublicVerificationUrl } from '@/lib/publicVerificationUrl'
 import { explainVerifierScanFailure } from '@/lib/qrScanFeedback'
 import { useWalletTheme } from '@/lib/credentialDisplay'
+import { haptics } from '@/lib/haptics'
 import { QrScannerSheet } from './UnifiedScannerModal'
 
 interface VerifierQrScannerProps {
@@ -17,7 +18,19 @@ interface VerifierQrScannerProps {
 }
 
 export function VerifierQrScanner({ visible, onClose, onScan }: VerifierQrScannerProps) {
-  const promptOpenRef = useRef(false)
+  const t = useWalletTheme()
+  const [pendingPublicVerifyUrl, setPendingPublicVerifyUrl] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!visible) {
+      setPendingPublicVerifyUrl(null)
+    }
+  }, [visible])
+
+  const handleClose = () => {
+    setPendingPublicVerifyUrl(null)
+    onClose()
+  }
 
   return (
     <QrScannerSheet
@@ -26,41 +39,54 @@ export function VerifierQrScanner({ visible, onClose, onScan }: VerifierQrScanne
       subtitle="Point at the QR shown by the organization verifying you."
       manualPlaceholder="Paste verification link or request payload"
       manualSubmitLabel="Continue"
-      onClose={onClose}
+      paused={pendingPublicVerifyUrl !== null}
+      onClose={handleClose}
+      confirmationBanner={
+        pendingPublicVerifyUrl ? (
+          <View
+            style={[s.confirmSheet, { backgroundColor: t.surface, borderColor: t.border }]}
+            accessibilityRole="alert"
+            accessibilityLiveRegion="polite"
+          >
+            <View style={s.confirmHead}>
+              <Ionicons name="open-outline" size={20} color={t.primary} />
+              <Text style={[s.confirmTitle, { color: t.text }]}>Web verification link</Text>
+            </View>
+            <Text style={[s.confirmBody, { color: t.textMuted }]}>
+              This link lets someone view verification details in a web browser. Open it now?
+            </Text>
+            <View style={s.confirmActions}>
+              <TouchableOpacity
+                style={[s.confirmCancelBtn, { borderColor: t.border }]}
+                onPress={() => setPendingPublicVerifyUrl(null)}
+                accessibilityRole="button"
+                accessibilityLabel="Cancel opening web verification link"
+              >
+                <Text style={[s.confirmCancelText, { color: t.text }]}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[s.confirmOpenBtn, { backgroundColor: t.primary }]}
+                onPress={() => {
+                  const target = pendingPublicVerifyUrl
+                  setPendingPublicVerifyUrl(null)
+                  onClose()
+                  void Linking.openURL(target).catch(() => {})
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Open verification link in web browser"
+              >
+                <Text style={[s.confirmOpenText, { color: t.onPrimary }]}>Open in browser</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        ) : null
+      }
       onValidateAndAccept={(raw) => {
         const publicVerifyUrl = parsePublicVerificationUrl(raw)
         if (publicVerifyUrl) {
-          if (!promptOpenRef.current) {
-            promptOpenRef.current = true
-            Alert.alert(
-              'Web verification link',
-              'This link lets someone view verification details in a web browser. Open it now?',
-              [
-                {
-                  text: 'Cancel',
-                  style: 'cancel',
-                  onPress: () => {
-                    promptOpenRef.current = false
-                  },
-                },
-                {
-                  text: 'Open in browser',
-                  onPress: () => {
-                    promptOpenRef.current = false
-                    onClose()
-                    void Linking.openURL(publicVerifyUrl).catch(() => {})
-                  },
-                },
-              ],
-              {
-                cancelable: true,
-                onDismiss: () => {
-                  promptOpenRef.current = false
-                },
-              },
-            )
-          }
-          return explainPublicVerificationUrlMisscan()
+          haptics.selection()
+          setPendingPublicVerifyUrl(publicVerifyUrl)
+          return { hold: true }
         }
         const request = parsePresentationRequestQr(raw)
         if (!request) return explainVerifierScanFailure(raw)
@@ -113,4 +139,31 @@ const s = StyleSheet.create({
   },
   btnDisabled: { opacity: 0.6 },
   btnText: { fontWeight: '700', fontSize: 15 },
+  confirmSheet: {
+    borderRadius: 14,
+    padding: 14,
+    gap: 8,
+    borderWidth: 1,
+  },
+  confirmHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  confirmTitle: { fontSize: 16, fontWeight: '700' },
+  confirmBody: { fontSize: 13, lineHeight: 19 },
+  confirmActions: { flexDirection: 'row', gap: 10, marginTop: 4 },
+  confirmCancelBtn: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 999,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  confirmCancelText: { fontSize: 14, fontWeight: '600' },
+  confirmOpenBtn: {
+    flex: 1.4,
+    minHeight: 44,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  confirmOpenText: { fontSize: 14, fontWeight: '700' },
 })

@@ -313,7 +313,7 @@ export const lightTheme: WalletTheme = {
   infoBg: '#EFF6FF',
   warning: '#B45309',
   warningBg: '#FFFBEB',
-  danger: '#DC2626',
+  danger: '#B91C1C',
   dangerBg: '#FEF2F2',
   border: '#E2E8F0',
   radius: 14,

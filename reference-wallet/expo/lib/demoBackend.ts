@@ -111,7 +111,7 @@ export async function claimCredentialOffer(
   parsed: IncomingCredentialOffer,
   holderDid: string,
   signProofJwt: ProofJwtSigner = signOid4VciProofJwt,
-  options: { developerMode?: boolean } = {},
+  options: { developerMode?: boolean; signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<WalletClaimResponse> {
   return claimIncomingCredentialOffer(parsed, holderDid, baseUrl || undefined, signProofJwt, options)
 }

@@ -14,19 +14,23 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useFocusEffect, useRouter } from 'expo-router'
 import { Ionicons } from '@expo/vector-icons'
 import { HolderDidQr } from '@/components/HolderDidQr'
 import { IssuerTrustSheet } from '@/components/IssuerTrustSheet'
 import { confirmSensitiveAction, getBiometricAvailability } from '@/lib/biometrics'
+import { canReadClipboard, readClipboardText } from '@/lib/clipboard'
 import { formatIssuerLabel, monoFont, useWalletTheme } from '@/lib/credentialDisplay'
 import { demoBackendBaseUrl, fetchBackendIssuers, receiveCredential } from '@/lib/demoBackend'
+import { haptics } from '@/lib/haptics'
 import { shortDidFingerprint } from '@/lib/issuerTrust'
 import { mapUserFriendlyError } from '@/lib/userFriendlyErrors'
 import {
   bootstrap,
   exportCredentialBackup,
   getPreferences,
+  recordWalletActivity,
   removeAcceptedIssuer,
   resetWallet,
   restoreCredentialBackup,
@@ -41,6 +45,8 @@ import {
 export default function SettingsScreen() {
   const t = useWalletTheme()
   const router = useRouter()
+  const insets = useSafeAreaInsets()
+  const clipboardReadable = canReadClipboard()
   const [state, setState] = useState<WalletState | null>(null)
   const [prefs, setPrefs] = useState<WalletPreferences | null>(null)
   const [biometricLabel, setBiometricLabel] = useState('Biometric confirmation')
@@ -53,6 +59,7 @@ export default function SettingsScreen() {
   const [pendingIssuer, setPendingIssuer] = useState<{
     did: string
     onApprove: () => Promise<void>
+    onCancel?: () => void
   } | null>(null)
 
   const refresh = useCallback(async () => {
@@ -75,6 +82,10 @@ export default function SettingsScreen() {
   )
 
   const toggleBiometric = async (next: boolean) => {
+    if (!next && prefs?.biometricLockEnabled) {
+      const ok = await confirmSensitiveAction('Turn off wallet lock and confirmation')
+      if (!ok) return
+    }
     const updated = await updatePreferences({ biometricLockEnabled: next })
     setPrefs(updated)
   }
@@ -103,10 +114,20 @@ export default function SettingsScreen() {
 
   const handleExportBackup = async () => {
     try {
-      const json = await exportCredentialBackup()
-      await Share.share({
+      const json = await exportCredentialBackup({ recordActivity: false })
+      const shareResult = await Share.share({
         title: 'TrustWeave Credential Backup',
         message: json,
+      })
+      if (shareResult.action === Share.dismissedAction) {
+        return
+      }
+      const credCount = state?.credentials.length ?? 0
+      await recordWalletActivity({
+        kind: 'backup',
+        title: 'Exported credential backup',
+        subtitle: `${credCount} credential${credCount === 1 ? '' : 's'} (no private keys included)`,
+        status: 'success',
       })
       setNotice('Credential backup exported. Remember: private keys are never included in backups.')
     } catch (e) {
@@ -115,7 +136,27 @@ export default function SettingsScreen() {
     }
   }
 
-  const runRestore = async (confirmedIssuer?: string) => {
+  const handlePasteBackupFromClipboard = async () => {
+    const clip = await readClipboardText()
+    if (clip) {
+      haptics.selection()
+      setRestoreText(clip)
+      setNotice(null)
+    } else {
+      setNotice('Clipboard is empty or unavailable. Long-press the backup box to paste.')
+    }
+  }
+
+  const finishRestore = async (restored: number, skipped: number) => {
+    setRestoreText('')
+    setShowRestoreBox(false)
+    setNotice(
+      `Restored ${restored} credential${restored === 1 ? '' : 's'}${skipped > 0 ? ` (${skipped} skipped)` : ''}.`,
+    )
+    await refresh()
+  }
+
+  const runRestore = async (confirmedIssuer?: string, declinedIssuers: Set<string> = new Set()) => {
     setBusy(true)
     setNotice(null)
     try {
@@ -124,23 +165,32 @@ export default function SettingsScreen() {
         backendIssuers,
         confirmedIssuer: confirmedIssuer ?? null,
       })
-      if (res.untrustedIssuers.length > 0 && !confirmedIssuer) {
-        const first = res.untrustedIssuers[0]
-        setPendingIssuer({
-          did: first,
-          onApprove: async () => {
+      const remainingUntrusted = res.untrustedIssuers.filter((did) => !declinedIssuers.has(did))
+      if (remainingUntrusted.length > 0) {
+        const promptNextIssuer = (queue: string[], declinedSoFar: Set<string>) => {
+          const [nextDid, ...rest] = queue
+          if (!nextDid) {
             setPendingIssuer(null)
-            await runRestore(first)
-          },
-        })
+            void finishRestore(res.restored, res.skipped)
+            return
+          }
+          setPendingIssuer({
+            did: nextDid,
+            onApprove: async () => {
+              setPendingIssuer(null)
+              await runRestore(nextDid, declinedSoFar)
+            },
+            onCancel: () => {
+              const nextDeclined = new Set(declinedSoFar)
+              nextDeclined.add(nextDid)
+              promptNextIssuer(rest, nextDeclined)
+            },
+          })
+        }
+        promptNextIssuer(remainingUntrusted, declinedIssuers)
         return
       }
-      setRestoreText('')
-      setShowRestoreBox(false)
-      setNotice(
-        `Restored ${res.restored} credential${res.restored === 1 ? '' : 's'}${res.skipped > 0 ? ` (${res.skipped} skipped)` : ''}.`,
-      )
-      await refresh()
+      await finishRestore(res.restored, res.skipped)
     } catch (e) {
       const err = mapUserFriendlyError(e, 'Restore failed')
       Alert.alert(err.title, `${err.message}\n\n${err.nextStep}`)
@@ -238,32 +288,40 @@ export default function SettingsScreen() {
       <KeyboardAvoidingView
         style={[s.flex, { backgroundColor: t.bg }]}
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 96 : 0}
       >
         <ScrollView
           style={[s.flex, { backgroundColor: t.bg }]}
-          contentContainerStyle={s.container}
+          contentContainerStyle={[s.container, { paddingBottom: Math.max(40, insets.bottom + 24) }]}
           keyboardShouldPersistTaps="handled"
         >
         {notice ? (
-          <View style={[s.noticeBanner, { backgroundColor: t.infoBg, borderColor: t.primary }]}>
+          <View
+            style={[s.noticeBanner, { backgroundColor: t.infoBg, borderColor: t.primary }]}
+            accessibilityRole="alert"
+            accessibilityLiveRegion="polite"
+          >
             <Ionicons name="information-circle-outline" size={18} color={t.primary} />
             <Text style={[s.noticeText, { color: t.text }]}>{notice}</Text>
           </View>
         ) : null}
 
-        <Text style={[s.sectionLabel, { color: t.textMuted }]}>SECURITY & PRIVACY</Text>
+        <Text style={[s.sectionLabel, { color: t.textMuted }]} accessibilityRole="header">
+          SECURITY & PRIVACY
+        </Text>
         <View style={[s.card, { backgroundColor: t.surface, borderColor: t.border }]}>
           <View style={s.switchRow}>
             <View style={{ flex: 1, gap: 2 }}>
               <Text style={[s.rowTitle, { color: t.text }]}>{biometricLabel}</Text>
               <Text style={[s.rowSub, { color: t.textMuted }]}>
-                Ask for confirmation before sharing a credential or resetting your wallet.
+                Lock when switching apps or reopening, and ask for confirmation before sharing a credential or resetting your wallet.
               </Text>
             </View>
             <Switch
               value={prefs.biometricLockEnabled}
               onValueChange={toggleBiometric}
               trackColor={{ false: t.border, true: t.primary }}
+              accessibilityLabel={`Require ${biometricLabel} for wallet lock and sensitive actions`}
             />
           </View>
 
@@ -283,7 +341,9 @@ export default function SettingsScreen() {
           </View>
         </View>
 
-        <Text style={[s.sectionLabel, { color: t.textMuted }]}>TRUSTED ISSUERS</Text>
+        <Text style={[s.sectionLabel, { color: t.textMuted }]} accessibilityRole="header">
+          TRUSTED ISSUERS
+        </Text>
         <View style={[s.card, { backgroundColor: t.surface, borderColor: t.border }]}>
           <Text style={[s.rowSub, { color: t.textMuted }]}>
             Credentials are only accepted from pre-configured issuers, this wallet’s configured backend, or
@@ -314,6 +374,7 @@ export default function SettingsScreen() {
                     onPress={() => handleRemoveIssuer(item.did)}
                     hitSlop={6}
                     accessibilityRole="button"
+                    accessibilityLabel={`Remove ${formatIssuerLabel(item.did)} from trusted issuers`}
                   >
                     <Text style={[s.removeText, { color: t.danger }]}>Remove</Text>
                   </TouchableOpacity>
@@ -323,7 +384,9 @@ export default function SettingsScreen() {
           )}
         </View>
 
-        <Text style={[s.sectionLabel, { color: t.textMuted }]}>BACKUP & RECOVERY</Text>
+        <Text style={[s.sectionLabel, { color: t.textMuted }]} accessibilityRole="header">
+          BACKUP & RECOVERY
+        </Text>
         <View style={[s.card, { backgroundColor: t.surface, borderColor: t.border }]}>
           <Text style={[s.rowSub, { color: t.textMuted }]}>
             Backups contain credential records only — never your private signing key. If you lose this phone,
@@ -347,6 +410,17 @@ export default function SettingsScreen() {
           </View>
           {showRestoreBox ? (
             <View style={{ gap: 8, marginTop: 4 }}>
+              {clipboardReadable ? (
+                <TouchableOpacity
+                  style={[s.pasteBtn, { borderColor: t.border, backgroundColor: t.surfaceElevated }]}
+                  onPress={() => void handlePasteBackupFromClipboard()}
+                  accessibilityRole="button"
+                  accessibilityLabel="Paste backup JSON from clipboard"
+                >
+                  <Ionicons name="clipboard-outline" size={16} color={t.primary} />
+                  <Text style={[s.pasteBtnText, { color: t.primary }]}>Paste from clipboard</Text>
+                </TouchableOpacity>
+              ) : null}
               <TextInput
                 style={[
                   s.input,
@@ -356,6 +430,7 @@ export default function SettingsScreen() {
                 onChangeText={setRestoreText}
                 placeholder="Paste credential backup JSON…"
                 placeholderTextColor={t.textMuted}
+                accessibilityLabel="Credential backup JSON"
                 multiline
               />
               <TouchableOpacity
@@ -372,7 +447,9 @@ export default function SettingsScreen() {
           ) : null}
         </View>
 
-        <Text style={[s.sectionLabel, { color: t.textMuted }]}>MY WALLET ID</Text>
+        <Text style={[s.sectionLabel, { color: t.textMuted }]} accessibilityRole="header">
+          MY WALLET ID
+        </Text>
         <View style={[s.card, { backgroundColor: t.surface, borderColor: t.border }]}>
           <Pressable
             style={s.collapseRow}
@@ -395,7 +472,9 @@ export default function SettingsScreen() {
           ) : null}
         </View>
 
-        <Text style={[s.sectionLabel, { color: t.textMuted }]}>ADVANCED</Text>
+        <Text style={[s.sectionLabel, { color: t.textMuted }]} accessibilityRole="header">
+          ADVANCED
+        </Text>
         <View style={[s.card, { backgroundColor: t.surface, borderColor: t.border }]}>
           <View style={s.switchRow}>
             <View style={{ flex: 1, gap: 2 }}>
@@ -408,6 +487,7 @@ export default function SettingsScreen() {
               value={prefs.developerMode}
               onValueChange={toggleDeveloper}
               trackColor={{ false: t.border, true: t.primary }}
+              accessibilityLabel="Toggle developer mode"
             />
           </View>
           {prefs.developerMode ? (
@@ -451,7 +531,13 @@ export default function SettingsScreen() {
         onConfirm={() => {
           if (pendingIssuer) void pendingIssuer.onApprove()
         }}
-        onCancel={() => setPendingIssuer(null)}
+        onCancel={() => {
+          if (pendingIssuer?.onCancel) {
+            pendingIssuer.onCancel()
+          } else {
+            setPendingIssuer(null)
+          }
+        }}
       />
     </>
   )
@@ -498,6 +584,17 @@ const s = StyleSheet.create({
     justifyContent: 'center',
   },
   primaryBtnText: { fontSize: 14, fontWeight: '700' },
+  pasteBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 6,
+    paddingHorizontal: 14,
+    minHeight: 44,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  pasteBtnText: { fontSize: 14, fontWeight: '600' },
   input: {
     borderWidth: 1,
     borderRadius: 10,

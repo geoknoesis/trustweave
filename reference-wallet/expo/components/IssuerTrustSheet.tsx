@@ -11,6 +11,7 @@ interface IssuerTrustSheetProps {
   issuerDid: string
   issuerName?: string
   issuerOrigin?: string
+  issuerTransport?: 'https' | 'http'
   credentialTitle?: string
   claimsPreview?: ClaimRow[]
   isOneTimeOffer?: boolean
@@ -23,7 +24,7 @@ interface IssuerTrustSheetProps {
  * Flow 4: Human-Readable Fail-Closed Issuer Trust Confirmation.
  *
  * Preserves the fail-closed invariant: unknown issuers are NEVER auto-trusted.
- * Displays human Issuer Name + HTTPS domain + credential claims preview prominently,
+ * Displays human Issuer Name + HTTPS/HTTP transport domain + credential claims preview prominently,
  * with the DID fingerprint as a secondary security check and one-time offer cancel protection.
  */
 export function IssuerTrustSheet({
@@ -31,6 +32,7 @@ export function IssuerTrustSheet({
   issuerDid,
   issuerName,
   issuerOrigin,
+  issuerTransport,
   credentialTitle,
   claimsPreview,
   isOneTimeOffer = false,
@@ -40,10 +42,12 @@ export function IssuerTrustSheet({
 }: IssuerTrustSheetProps) {
   const t = useWalletTheme()
   const [showFullDid, setShowFullDid] = useState(false)
+  const [showAllClaims, setShowAllClaims] = useState(false)
 
   useEffect(() => {
     if (visible) {
       setShowFullDid(false)
+      setShowAllClaims(false)
     }
   }, [visible, issuerDid])
 
@@ -64,13 +68,26 @@ export function IssuerTrustSheet({
   }
 
   const displayTitle = credentialTitle ? humanizeCredentialTitle(credentialTitle) : undefined
+  const totalValueClaims = (claimsPreview ?? []).filter((r) => r.value !== null).length
   const trustDisplay = buildIssuerTrustDisplay({
     issuerDid,
     issuerName,
     issuerOrigin,
     claimsPreview,
-    maxClaims: 6,
+    maxClaims: showAllClaims ? Math.max(totalValueClaims, 6) : 6,
   })
+  const resolvedTransport: 'https' | 'http' | null =
+    issuerTransport ??
+    (issuerOrigin?.trim().toLowerCase().startsWith('http://')
+      ? 'http'
+      : issuerOrigin?.trim().toLowerCase().startsWith('https://')
+        ? 'https'
+        : issuerOrigin || issuerDid.startsWith('did:web:')
+          ? 'https'
+          : null)
+  const isUnencrypted = resolvedTransport === 'http'
+  const originHostDisplay = (trustDisplay.originSubtitle ?? (issuerOrigin?.trim() || (issuerDid.startsWith('did:web:') ? trustDisplay.fingerprint : '')))
+    .replace(/^https?:\/\//i, '')
 
   return (
     <Modal
@@ -81,21 +98,55 @@ export function IssuerTrustSheet({
     >
       <SafeAreaView style={[s.safe, { backgroundColor: t.bg }]} edges={['top', 'bottom']}>
         <ScrollView contentContainerStyle={s.container}>
-          <View style={[s.warningBanner, { backgroundColor: t.warningBg, borderColor: t.warning }]}>
+          <View
+            style={[s.warningBanner, { backgroundColor: t.warningBg, borderColor: t.warning }]}
+            accessibilityRole="alert"
+            accessibilityLiveRegion="polite"
+          >
             <Ionicons name="shield-outline" size={26} color={t.warning} />
             <View style={s.bannerText}>
-              <Text style={[s.bannerTitle, { color: t.warning }]}>Confirm new issuer</Text>
+              <Text style={[s.bannerTitle, { color: t.warning }]} accessibilityRole="header">
+                Confirm new issuer
+              </Text>
               <Text style={[s.bannerBody, { color: t.text }]}>
                 This wallet hasn’t trusted this organization yet. Review the details below before adding.
               </Text>
             </View>
           </View>
 
+          {isUnencrypted ? (
+            <View
+              style={[s.warningBanner, { backgroundColor: t.dangerBg, borderColor: t.danger }]}
+              accessibilityRole="alert"
+              accessibilityLiveRegion="polite"
+            >
+              <Ionicons name="warning-outline" size={24} color={t.danger} />
+              <View style={s.bannerText}>
+                <Text style={[s.bannerTitle, { color: t.danger }]}>Unencrypted connection (HTTP)</Text>
+                <Text style={[s.bannerBody, { color: t.text }]}>
+                  This offer was fetched over plain HTTP instead of HTTPS. Only continue on a trusted local network.
+                </Text>
+              </View>
+            </View>
+          ) : null}
+
           <View style={[s.card, { backgroundColor: t.surface, borderColor: t.border }]}>
             <View style={s.row}>
               <Text style={[s.label, { color: t.textMuted }]}>ISSUER</Text>
               <Text style={[s.issuerHeading, { color: t.text }]}>{trustDisplay.heading}</Text>
-              {trustDisplay.originSubtitle ? (
+              {resolvedTransport && originHostDisplay ? (
+                <View style={s.originRow}>
+                  <Ionicons
+                    name={isUnencrypted ? 'lock-open-outline' : 'lock-closed-outline'}
+                    size={14}
+                    color={isUnencrypted ? t.danger : t.success}
+                  />
+                  <Text style={[s.originText, { color: isUnencrypted ? t.danger : t.primary }]}>
+                    {resolvedTransport}://{originHostDisplay}
+                    {isUnencrypted ? ' (unencrypted)' : ''}
+                  </Text>
+                </View>
+              ) : trustDisplay.originSubtitle ? (
                 <View style={s.originRow}>
                   <Ionicons name="globe-outline" size={14} color={t.primary} />
                   <Text style={[s.originText, { color: t.primary }]}>{trustDisplay.originSubtitle}</Text>
@@ -122,11 +173,23 @@ export function IssuerTrustSheet({
                       </Text>
                     </View>
                   ))}
-                  {trustDisplay.remainingClaimsCount > 0 ? (
-                    <Text style={[s.moreClaimsText, { color: t.textMuted }]}>
-                      +{trustDisplay.remainingClaimsCount} more{' '}
-                      {trustDisplay.remainingClaimsCount === 1 ? 'detail' : 'details'}
-                    </Text>
+                  {totalValueClaims > 6 ? (
+                    <Pressable
+                      style={s.claimsToggleRow}
+                      hitSlop={6}
+                      onPress={() => setShowAllClaims((v) => !v)}
+                      accessibilityRole="button"
+                      accessibilityState={{ expanded: showAllClaims }}
+                    >
+                      <Text style={[s.moreClaimsText, { color: t.primary }]}>
+                        {showAllClaims ? 'Show fewer' : `Show all ${totalValueClaims} details`}
+                      </Text>
+                      <Ionicons
+                        name={showAllClaims ? 'chevron-up' : 'chevron-down'}
+                        size={15}
+                        color={t.primary}
+                      />
+                    </Pressable>
                   ) : null}
                 </View>
               </View>
@@ -234,7 +297,14 @@ const s = StyleSheet.create({
   claimItem: { gap: 1 },
   claimKey: { fontSize: 11, fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.4 },
   claimVal: { fontSize: 14, fontWeight: '500' },
-  moreClaimsText: { fontSize: 12, fontWeight: '600', marginTop: 2 },
+  claimsToggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minHeight: 44,
+    alignSelf: 'flex-start',
+  },
+  moreClaimsText: { fontSize: 13, fontWeight: '700' },
   fingerprint: { fontFamily: monoFont, fontSize: 14, fontWeight: '600', letterSpacing: 0.3 },
   expandRow: {
     flexDirection: 'row',

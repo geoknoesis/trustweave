@@ -488,7 +488,9 @@ export interface CredentialBackupPayload {
 }
 
 /** Export credential data ONLY (no private key material). */
-export async function exportCredentialBackup(): Promise<string> {
+export async function exportCredentialBackup(
+  options: { recordActivity?: boolean } = {},
+): Promise<string> {
   const state = await bootstrap()
   const payload: CredentialBackupPayload = {
     schema: 'trustweave-credential-backup-v1',
@@ -502,12 +504,14 @@ export async function exportCredentialBackup(): Promise<string> {
       issuerName: c.issuerName,
     })),
   }
-  await recordWalletActivity({
-    kind: 'backup',
-    title: 'Exported credential backup',
-    subtitle: `${payload.credentials.length} credential${payload.credentials.length === 1 ? '' : 's'} (no private keys included)`,
-    status: 'success',
-  })
+  if (options.recordActivity !== false) {
+    await recordWalletActivity({
+      kind: 'backup',
+      title: 'Exported credential backup',
+      subtitle: `${payload.credentials.length} credential${payload.credentials.length === 1 ? '' : 's'} (no private keys included)`,
+      status: 'success',
+    })
+  }
   return JSON.stringify(payload, null, 2)
 }
 

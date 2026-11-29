@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -14,11 +14,14 @@ import {
   View,
 } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
+import { StatusBar } from 'expo-status-bar'
 import { CameraView, useCameraPermissions } from 'expo-camera'
 import { Ionicons } from '@expo/vector-icons'
 import { canReadClipboard, readClipboardText } from '@/lib/clipboard'
 import { monoFont, useWalletTheme } from '@/lib/credentialDisplay'
 import { haptics } from '@/lib/haptics'
+
+export type QrScanValidationResult = string | null | { hold: true }
 
 export interface QrScannerSheetProps {
   visible: boolean
@@ -26,8 +29,16 @@ export interface QrScannerSheetProps {
   subtitle: string
   manualPlaceholder: string
   manualSubmitLabel: string
-  /** Return an error string to keep scanning and show calm inline feedback, or `null` when accepted. */
-  onValidateAndAccept: (raw: string) => string | null
+  /**
+   * Return an error string to keep scanning and show calm inline feedback,
+   * `{ hold: true }` to pause without closing (e.g. while rendering `confirmationBanner`),
+   * or `null` when accepted.
+   */
+  onValidateAndAccept: (raw: string) => QrScanValidationResult
+  /** Pause camera scanning while an inline confirmation panel is shown. */
+  paused?: boolean
+  /** Optional inline confirmation UI rendered above the bottom controls inside the modal. */
+  confirmationBanner?: ReactNode
   onClose: () => void
 }
 
@@ -49,6 +60,8 @@ export function QrScannerSheet({
   manualPlaceholder,
   manualSubmitLabel,
   onValidateAndAccept,
+  paused = false,
+  confirmationBanner,
   onClose,
 }: QrScannerSheetProps) {
   const t = useWalletTheme()
@@ -73,15 +86,19 @@ export function QrScannerSheet({
   }, [visible])
 
   const handleRaw = (raw: string, fromCamera: boolean) => {
-    if (handledRef.current) return
+    if (handledRef.current || (fromCamera && paused)) return
     if (fromCamera && Date.now() < cooldownUntilRef.current) return
-    const rejection = onValidateAndAccept(raw)
-    if (rejection) {
+    const result = onValidateAndAccept(raw)
+    if (result && typeof result === 'object' && result.hold) {
+      setError(null)
+      return
+    }
+    if (typeof result === 'string') {
       if (fromCamera) {
         cooldownUntilRef.current = Date.now() + REJECT_COOLDOWN_MS
       }
       haptics.warning()
-      setError(rejection)
+      setError(result)
       return
     }
     handledRef.current = true
@@ -105,6 +122,7 @@ export function QrScannerSheet({
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
+      <StatusBar style="light" />
       <SafeAreaView style={[s.root, { backgroundColor: '#0B1120' }]} edges={['top', 'bottom']}>
         <View style={s.topBar}>
           <Pressable
@@ -116,7 +134,9 @@ export function QrScannerSheet({
           >
             <Ionicons name="close" size={24} color="#FFFFFF" />
           </Pressable>
-          <Text style={s.topTitle}>{title}</Text>
+          <Text style={s.topTitle} accessibilityRole="header">
+            {title}
+          </Text>
           {permission?.granted && !manualOpen ? (
             <Pressable
               onPress={() => {
@@ -145,7 +165,9 @@ export function QrScannerSheet({
               contentContainerStyle={s.manualWrap}
               keyboardShouldPersistTaps="handled"
             >
-              <Text style={[s.manualTitle, { color: t.text }]}>Enter link or code manually</Text>
+              <Text style={[s.manualTitle, { color: t.text }]} accessibilityRole="header">
+                Enter link or code manually
+              </Text>
               <Text style={[s.manualSub, { color: t.textMuted }]}>{subtitle}</Text>
 
               {canReadClipboard() ? (
@@ -176,12 +198,18 @@ export function QrScannerSheet({
                 }}
                 placeholder={manualPlaceholder}
                 placeholderTextColor={t.textMuted}
+                accessibilityLabel={manualPlaceholder}
                 multiline
                 autoCapitalize="none"
                 autoCorrect={false}
               />
+              {confirmationBanner ?? null}
               {error ? (
-                <View style={[s.errorBanner, { backgroundColor: t.dangerBg, borderColor: t.danger }]}>
+                <View
+                  style={[s.errorBanner, { backgroundColor: t.dangerBg, borderColor: t.danger }]}
+                  accessibilityRole="alert"
+                  accessibilityLiveRegion="polite"
+                >
                   <Ionicons name="alert-circle-outline" size={18} color={t.danger} />
                   <Text style={[s.errorText, { color: t.danger }]}>{error}</Text>
                 </View>
@@ -216,7 +244,7 @@ export function QrScannerSheet({
             ) : !permission.granted ? (
               <View style={[s.permCard, { backgroundColor: t.surface, borderColor: t.border }]}>
                 <Ionicons name="camera-outline" size={44} color={t.primary} />
-                <Text style={[s.permTitle, { color: t.text }]}>
+                <Text style={[s.permTitle, { color: t.text }]} accessibilityRole="header">
                   {permanentlyDenied ? 'Camera access is turned off in Settings' : 'Camera access needed'}
                 </Text>
                 <Text style={[s.permBody, { color: t.textMuted }]}>
@@ -256,8 +284,13 @@ export function QrScannerSheet({
             )}
 
             <View style={s.bottomPanel}>
+              {confirmationBanner ?? null}
               {error ? (
-                <View style={[s.errorBanner, { backgroundColor: '#450A0A', borderColor: '#F87171' }]}>
+                <View
+                  style={[s.errorBanner, { backgroundColor: '#450A0A', borderColor: '#F87171' }]}
+                  accessibilityRole="alert"
+                  accessibilityLiveRegion="polite"
+                >
                   <Ionicons name="alert-circle-outline" size={18} color="#FCA5A5" />
                   <Text style={[s.errorText, { color: '#FEE2E2' }]}>{error}</Text>
                 </View>

@@ -10,12 +10,30 @@ import { Alert, Platform } from 'react-native'
 interface LocalAuthModule {
   hasHardwareAsync?: () => Promise<boolean>
   isEnrolledAsync?: () => Promise<boolean>
+  getEnrolledLevelAsync?: () => Promise<number>
+  SecurityLevel?: {
+    NONE?: number
+    SECRET?: number
+    BIOMETRIC_WEAK?: number
+    BIOMETRIC_STRONG?: number
+  }
   authenticateAsync?: (opts: {
     promptMessage: string
     cancelLabel?: string
     fallbackLabel?: string
     disableDeviceFallback?: boolean
   }) => Promise<{ success: boolean; error?: string }>
+}
+
+let activeAuthPrompts = 0
+
+/**
+ * True while a native OS biometric/passcode prompt is actively presented.
+ * Used on iOS so transient `AppState === 'inactive'` during Face ID / Touch ID /
+ * passcode prompts does not flash the app-switcher privacy curtain over the prompt.
+ */
+export function isBiometricPromptActive(): boolean {
+  return activeAuthPrompts > 0
 }
 
 function loadOptionalLocalAuth(): LocalAuthModule | null {
@@ -29,40 +47,62 @@ function loadOptionalLocalAuth(): LocalAuthModule | null {
   }
 }
 
+async function detectNativeAuth(mod: LocalAuthModule | null): Promise<{
+  biometrics: boolean
+  devicePasscode: boolean
+}> {
+  if (!mod) return { biometrics: false, devicePasscode: false }
+  try {
+    const [hw, enrolled, enrolledLevel] = await Promise.all([
+      mod.hasHardwareAsync ? mod.hasHardwareAsync() : Promise.resolve(false),
+      mod.isEnrolledAsync ? mod.isEnrolledAsync() : Promise.resolve(false),
+      mod.getEnrolledLevelAsync ? mod.getEnrolledLevelAsync() : Promise.resolve(0),
+    ])
+    const secretLevel = mod.SecurityLevel?.SECRET ?? 1
+    const biometrics = Boolean(hw && enrolled)
+    const devicePasscode = !biometrics && enrolledLevel >= secretLevel
+    return { biometrics, devicePasscode }
+  } catch {
+    return { biometrics: false, devicePasscode: false }
+  }
+}
+
 export async function getBiometricAvailability(): Promise<{
   nativeBiometricsAvailable: boolean
   label: string
 }> {
   const mod = loadOptionalLocalAuth()
-  if (mod?.hasHardwareAsync && mod?.isEnrolledAsync) {
-    try {
-      const [hw, enrolled] = await Promise.all([mod.hasHardwareAsync(), mod.isEnrolledAsync()])
-      if (hw && enrolled) {
-        return {
-          nativeBiometricsAvailable: true,
-          label: Platform.OS === 'ios' ? 'Face ID / Touch ID' : 'Fingerprint / Biometrics',
-        }
-      }
-    } catch {
-      // fall through
+  const { biometrics, devicePasscode } = await detectNativeAuth(mod)
+  if (biometrics) {
+    return {
+      nativeBiometricsAvailable: true,
+      label: Platform.OS === 'ios' ? 'Face ID / Touch ID' : 'Fingerprint / Biometrics',
+    }
+  }
+  if (devicePasscode) {
+    return {
+      nativeBiometricsAvailable: true,
+      label: Platform.OS === 'ios' ? 'Device passcode' : 'Screen lock',
     }
   }
   return {
     nativeBiometricsAvailable: false,
-    label: Platform.OS === 'ios' ? 'Device confirmation' : 'Device confirmation',
+    label: 'Device confirmation',
   }
 }
 
 /**
- * Request explicit biometric or confirmation approval before sensitive actions
- * (sharing a credential or resetting the wallet).
+ * Request explicit biometric, OS device passcode, or confirmation approval
+ * before sensitive actions (unlocking, sharing a credential, toggling lock off,
+ * or resetting the wallet).
  */
 export async function confirmSensitiveAction(reason: string): Promise<boolean> {
   const mod = loadOptionalLocalAuth()
-  if (mod?.hasHardwareAsync && mod?.isEnrolledAsync && mod?.authenticateAsync) {
-    try {
-      const [hw, enrolled] = await Promise.all([mod.hasHardwareAsync(), mod.isEnrolledAsync()])
-      if (hw && enrolled) {
+  if (mod?.authenticateAsync) {
+    const { biometrics, devicePasscode } = await detectNativeAuth(mod)
+    if (biometrics || devicePasscode) {
+      activeAuthPrompts += 1
+      try {
         const res = await mod.authenticateAsync({
           promptMessage: reason,
           cancelLabel: 'Cancel',
@@ -70,9 +110,11 @@ export async function confirmSensitiveAction(reason: string): Promise<boolean> {
           disableDeviceFallback: false,
         })
         return Boolean(res.success)
+      } catch {
+        return false
+      } finally {
+        activeAuthPrompts = Math.max(0, activeAuthPrompts - 1)
       }
-    } catch {
-      return false
     }
   }
 

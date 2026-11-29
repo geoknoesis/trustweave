@@ -60,7 +60,9 @@ export function OnboardingOverlay({ visible, onComplete }: OnboardingOverlayProp
               <View style={[s.iconCircle, { backgroundColor: t.infoBg }]}>
                 <Ionicons name="wallet-outline" size={48} color={t.primary} />
               </View>
-              <Text style={[s.title, { color: t.text }]}>Your private credential wallet</Text>
+              <Text style={[s.title, { color: t.text }]} accessibilityRole="header">
+                Your private credential wallet
+              </Text>
               <Text style={[s.body, { color: t.textMuted }]}>
                 Keep verified diplomas, IDs, and passes safely on this phone — and choose exactly which details
                 you share every time.
@@ -88,7 +90,9 @@ export function OnboardingOverlay({ visible, onComplete }: OnboardingOverlayProp
               <View style={[s.iconCircle, { backgroundColor: t.successBg }]}>
                 <Ionicons name="shield-checkmark-outline" size={48} color={t.success} />
               </View>
-              <Text style={[s.title, { color: t.text }]}>Protect your wallet</Text>
+              <Text style={[s.title, { color: t.text }]} accessibilityRole="header">
+                Protect your wallet
+              </Text>
               <Text style={[s.body, { color: t.textMuted }]}>
                 Require explicit confirmation before sharing credentials or resetting your wallet.
               </Text>

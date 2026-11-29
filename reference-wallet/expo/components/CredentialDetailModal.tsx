@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Image, Modal, Pressable, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { Ionicons } from '@expo/vector-icons'
+import { copyText } from '@/lib/clipboard'
+import { haptics } from '@/lib/haptics'
 import type { StoredCredential } from '@/lib/storage'
 import {
   credentialSummary,
@@ -44,21 +46,48 @@ function badgeColors(tone: TrustBadgeTone, t: WalletTheme): { bg: string; fg: st
 export function CredentialDetailModal({ cred, visible, onClose, onDelete, onShare }: Props) {
   const t = useWalletTheme()
   const [showTech, setShowTech] = useState(false)
+  const [copiedField, setCopiedField] = useState<'issuer' | 'holder' | null>(null)
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // Always reset expanded technical details when opening or switching credentials.
   useEffect(() => {
     if (visible) {
       setShowTech(false)
+      setCopiedField(null)
+    }
+    return () => {
+      if (copiedTimerRef.current) {
+        clearTimeout(copiedTimerRef.current)
+        copiedTimerRef.current = null
+      }
     }
   }, [visible, cred?.id])
 
   if (!cred) return null
   const summary = credentialSummary(cred)
+  const isExpired = summary.badge.label === 'Expired'
   const portrait = extractPortrait(cred)
   const claims = extractClaimsForDisplay(cred)
   const pill = badgeColors(summary.badge.tone, t)
   const issuedEpoch = extractCredentialIssuedEpoch(cred)
   const expiryEpoch = extractCredentialExpiryEpoch(cred)
+
+  const handleCopyDid = async (field: 'issuer' | 'holder', value: string, label: string) => {
+    try {
+      const outcome = await copyText(value, label)
+      haptics.selection()
+      if (outcome === 'copied') {
+        setCopiedField(field)
+        if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
+        copiedTimerRef.current = setTimeout(() => {
+          copiedTimerRef.current = null
+          setCopiedField(null)
+        }, 2000)
+      }
+    } catch {
+      // ignore user share dismiss
+    }
+  }
 
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
@@ -73,7 +102,9 @@ export function CredentialDetailModal({ cred, visible, onClose, onDelete, onShar
           >
             <Text style={[styles.close, { color: t.primary }]}>Close</Text>
           </Pressable>
-          <Text style={[styles.headerTitle, { color: t.text }]}>Credential</Text>
+          <Text style={[styles.headerTitle, { color: t.text }]} accessibilityRole="header">
+            Credential
+          </Text>
           <View style={styles.headerAction} />
         </View>
 
@@ -103,7 +134,9 @@ export function CredentialDetailModal({ cred, visible, onClose, onDelete, onShar
                 </View>
               )}
               <View style={styles.heroText}>
-                <Text style={[styles.heroTitle, { color: t.text }]}>{summary.title}</Text>
+                <Text style={[styles.heroTitle, { color: t.text }]} accessibilityRole="header">
+                  {summary.title}
+                </Text>
                 {summary.subtitle ? (
                   <Text style={[styles.heroSubtitle, { color: t.textMuted }]}>{summary.subtitle}</Text>
                 ) : null}
@@ -120,15 +153,43 @@ export function CredentialDetailModal({ cred, visible, onClose, onDelete, onShar
             </View>
           </View>
 
+          {isExpired ? (
+            <View
+              style={[styles.expiredBanner, { backgroundColor: t.dangerBg, borderColor: t.danger }]}
+              accessibilityRole="alert"
+              accessibilityLiveRegion="polite"
+            >
+              <Ionicons name="alert-circle-outline" size={20} color={t.danger} />
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={[styles.expiredTitle, { color: t.danger }]}>Credential expired</Text>
+                <Text style={[styles.expiredBody, { color: t.text }]}>
+                  This credential has passed its expiration date. Verifiers will likely reject it until the issuer reissues a fresh copy.
+                </Text>
+              </View>
+            </View>
+          ) : null}
+
           {onShare ? (
             <TouchableOpacity
-              style={[styles.shareBtn, { backgroundColor: t.primary }]}
+              style={
+                isExpired
+                  ? [styles.shareBtnDemoted, { borderColor: t.border, backgroundColor: t.surface }]
+                  : [styles.shareBtn, { backgroundColor: t.primary }]
+              }
               onPress={() => onShare(cred)}
               accessibilityRole="button"
-              accessibilityLabel={`Share ${summary.title}`}
+              accessibilityLabel={
+                isExpired ? `Share expired ${summary.title} anyway` : `Share ${summary.title}`
+              }
             >
-              <Ionicons name="qr-code-outline" size={18} color={t.onPrimary} />
-              <Text style={[styles.shareBtnText, { color: t.onPrimary }]}>Share this credential</Text>
+              <Ionicons
+                name="qr-code-outline"
+                size={18}
+                color={isExpired ? t.textMuted : t.onPrimary}
+              />
+              <Text style={[styles.shareBtnText, { color: isExpired ? t.textMuted : t.onPrimary }]}>
+                {isExpired ? 'Share anyway (expired)' : 'Share this credential'}
+              </Text>
             </TouchableOpacity>
           ) : null}
 
@@ -151,7 +212,7 @@ export function CredentialDetailModal({ cred, visible, onClose, onDelete, onShar
                     <Text
                       style={[
                         styles.dateValue,
-                        { color: summary.badge.label === 'Expired' ? t.danger : t.text },
+                        { color: isExpired ? t.danger : t.text },
                       ]}
                     >
                       {formatDateFromEpoch(expiryEpoch)}
@@ -160,6 +221,12 @@ export function CredentialDetailModal({ cred, visible, onClose, onDelete, onShar
                 ) : null}
               </View>
             ) : null}
+            <View style={[styles.statusNoteRow, { borderTopColor: t.border }]}>
+              <Ionicons name="information-circle-outline" size={15} color={t.textMuted} />
+              <Text style={[styles.statusNoteText, { color: t.textMuted }]}>
+                Local status reflects expiration dates and your trusted issuer settings, not live revocation.
+              </Text>
+            </View>
           </View>
 
           {claims.length > 0 ? (
@@ -224,11 +291,47 @@ export function CredentialDetailModal({ cred, visible, onClose, onDelete, onShar
               <View style={styles.techBody}>
                 <Text style={[styles.techKey, { color: t.textMuted }]}>Format</Text>
                 <Text style={[styles.mono, { color: t.text }]}>{cred.format}</Text>
-                <Text style={[styles.techKey, { color: t.textMuted }]}>Issuer identifier</Text>
+                <View style={styles.techDidHeader}>
+                  <Text style={[styles.techKey, { color: t.textMuted }]}>Issuer identifier</Text>
+                  <Pressable
+                    style={styles.copyDidBtn}
+                    hitSlop={6}
+                    onPress={() => void handleCopyDid('issuer', cred.issuerDid, 'Issuer identifier')}
+                    accessibilityRole="button"
+                    accessibilityLabel="Copy issuer identifier"
+                  >
+                    <Ionicons
+                      name={copiedField === 'issuer' ? 'checkmark-outline' : 'copy-outline'}
+                      size={14}
+                      color={t.primary}
+                    />
+                    <Text style={[styles.copyDidText, { color: t.primary }]}>
+                      {copiedField === 'issuer' ? 'Copied' : 'Copy'}
+                    </Text>
+                  </Pressable>
+                </View>
                 <Text style={[styles.mono, { color: t.text }]} selectable>
                   {cred.issuerDid}
                 </Text>
-                <Text style={[styles.techKey, { color: t.textMuted }]}>Holder identifier</Text>
+                <View style={styles.techDidHeader}>
+                  <Text style={[styles.techKey, { color: t.textMuted }]}>Holder identifier</Text>
+                  <Pressable
+                    style={styles.copyDidBtn}
+                    hitSlop={6}
+                    onPress={() => void handleCopyDid('holder', cred.subjectDid, 'Holder identifier')}
+                    accessibilityRole="button"
+                    accessibilityLabel="Copy holder identifier"
+                  >
+                    <Ionicons
+                      name={copiedField === 'holder' ? 'checkmark-outline' : 'copy-outline'}
+                      size={14}
+                      color={t.primary}
+                    />
+                    <Text style={[styles.copyDidText, { color: t.primary }]}>
+                      {copiedField === 'holder' ? 'Copied' : 'Copy'}
+                    </Text>
+                  </Pressable>
+                </View>
                 <Text style={[styles.mono, { color: t.text }]} selectable>
                   {cred.subjectDid}
                 </Text>
@@ -309,7 +412,36 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     minHeight: 48,
   },
+  shareBtnDemoted: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 14,
+    borderRadius: 999,
+    borderWidth: 1.5,
+    minHeight: 48,
+  },
   shareBtnText: { fontSize: 15, fontWeight: '700' },
+  expiredBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    padding: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  expiredTitle: { fontSize: 14, fontWeight: '700' },
+  expiredBody: { fontSize: 13, lineHeight: 18 },
+  statusNoteRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 6,
+    paddingTop: 10,
+    marginTop: 2,
+    borderTopWidth: 1,
+  },
+  statusNoteText: { flex: 1, fontSize: 12, lineHeight: 17 },
   section: {
     borderRadius: 14,
     padding: 16,
@@ -349,6 +481,20 @@ const styles = StyleSheet.create({
   },
   techBody: { gap: 4, marginTop: 4 },
   techKey: { fontSize: 11, fontWeight: '600', marginTop: 4 },
+  techDidHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 4,
+  },
+  copyDidBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    minHeight: 44,
+    paddingHorizontal: 6,
+  },
+  copyDidText: { fontSize: 12, fontWeight: '700' },
   mono: { fontFamily: monoFont, fontSize: 11 },
   deleteBtn: {
     flexDirection: 'row',

@@ -13,6 +13,7 @@ interface Props {
   cred: StoredCredential
   onPress: () => void
   selected?: boolean
+  accessibilityHint?: string
 }
 
 function badgeColors(tone: TrustBadgeTone, t: WalletTheme): { bg: string; fg: string } {
@@ -34,7 +35,12 @@ function badgeColors(tone: TrustBadgeTone, t: WalletTheme): { bg: string; fg: st
  * Wallet Pass Card styled with a tinted institution header strip, status pill,
  * optional portrait, and clean scannable hierarchy (Apple/Google Wallet aesthetic).
  */
-export function CredentialLibraryCard({ cred, onPress, selected = false }: Props) {
+export function CredentialLibraryCard({
+  cred,
+  onPress,
+  selected = false,
+  accessibilityHint = 'Opens credential details',
+}: Props) {
   const t = useWalletTheme()
   const s = credentialSummary(cred)
   const portrait = extractPortrait(cred)
@@ -56,7 +62,7 @@ export function CredentialLibraryCard({ cred, onPress, selected = false }: Props
       accessibilityRole="button"
       accessibilityState={{ selected }}
       accessibilityLabel={`${s.title}${s.subtitle ? `, ${s.subtitle}` : ''}, ${s.issuer}, ${s.badge.label}`}
-      accessibilityHint="Opens credential details"
+      accessibilityHint={accessibilityHint}
     >
       <View style={[styles.headerBand, { backgroundColor: s.accent }]}>
         <View style={styles.headerLeft}>

@@ -1,5 +1,6 @@
 import React, { Component, type ReactNode } from 'react'
 import { Appearance, Pressable, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
+import { SafeAreaView } from 'react-native-safe-area-context'
 import { Ionicons } from '@expo/vector-icons'
 import { darkTheme, lightTheme, monoFont } from '@/lib/credentialDisplay'
 
@@ -27,12 +28,14 @@ export class AppErrorBoundary extends Component<Props, State> {
     if (this.state.error) {
       const t = Appearance.getColorScheme() === 'dark' ? darkTheme : lightTheme
       return (
-        <View style={[s.root, { backgroundColor: t.bg }]}>
-          <View style={[s.card, { backgroundColor: t.surface, borderColor: t.border }]}>
+        <SafeAreaView style={[s.root, { backgroundColor: t.bg }]} edges={['top', 'bottom']}>
+          <View style={[s.card, { backgroundColor: t.surface, borderColor: t.border }]} accessibilityRole="alert">
             <View style={[s.iconWrap, { backgroundColor: t.dangerBg }]}>
               <Ionicons name="alert-circle-outline" size={40} color={t.danger} />
             </View>
-            <Text style={[s.title, { color: t.text }]}>Something went wrong</Text>
+            <Text style={[s.title, { color: t.text }]} accessibilityRole="header">
+              Something went wrong
+            </Text>
             <Text style={[s.body, { color: t.textMuted }]}>
               The wallet ran into an unexpected problem. Your stored credentials are safe — try reloading.
             </Text>
@@ -60,7 +63,7 @@ export class AppErrorBoundary extends Component<Props, State> {
               </ScrollView>
             )}
           </View>
-        </View>
+        </SafeAreaView>
       )
     }
     return this.props.children

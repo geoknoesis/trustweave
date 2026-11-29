@@ -16,6 +16,7 @@ export interface PresentationRequestParams {
   audience: string
   nonce: string
   acceptedTypes: string[]
+  requestedFields?: string[]
   responseMode?: string
   responseUri?: string
   state?: string
@@ -26,6 +27,7 @@ export interface PresentationRequestParams {
 
 interface PresentationExchangeField {
   path?: unknown
+  optional?: unknown
   filter?: {
     const?: unknown
     pattern?: unknown
@@ -94,10 +96,83 @@ export function parseOpenId4VpUri(raw: string): PresentationRequestQrPayload | n
   return null
 }
 
+const METADATA_JSONPATH_SEGMENTS = new Set([
+  'type',
+  'vct',
+  'iss',
+  'issuer',
+  'sub',
+  'exp',
+  'iat',
+  'nbf',
+  'jti',
+  'cnf',
+  '@context',
+  'proof',
+  'validfrom',
+  'validuntil',
+  'issuancedate',
+  'expirationdate',
+  'credentialstatus',
+  'id',
+])
+
+/**
+ * Extract a normalized claim name/path from a Presentation Exchange JSONPath
+ * (e.g. `$.credentialSubject.role` -> `role`, `$.vc.credentialSubject.given_name` -> `given_name`,
+ * `$.role` -> `role`, `$.credentialSubject.address.city` -> `address.city`).
+ * Returns `null` for credential metadata/type/issuer/proof paths.
+ */
+export function extractClaimNameFromJsonPath(rawPath: string): string | null {
+  const trimmed = rawPath.trim()
+  if (!trimmed.startsWith('$')) return null
+
+  const body = trimmed.slice(1)
+  const segments: string[] = []
+  const tokenRe = /\.([A-Za-z0-9_@-]+)|\[['"]([^'"]+)['"]\]|\[\s*(\*|\d+)\s*\]/g
+  let match: RegExpExecArray | null
+  while ((match = tokenRe.exec(body)) !== null) {
+    const seg = match[1] ?? match[2]
+    if (seg) segments.push(seg)
+  }
+  if (segments.length === 0) return null
+
+  // Unwrap standard VC/JWT wrappers (`vc`, `credentialSubject`)
+  let idx = 0
+  if (segments[idx]?.toLowerCase() === 'vc') idx += 1
+  if (segments[idx]?.toLowerCase() === 'credentialsubject') idx += 1
+  const remaining = segments.slice(idx)
+  if (remaining.length === 0) return null
+
+  const firstLower = remaining[0].toLowerCase()
+  if (METADATA_JSONPATH_SEGMENTS.has(firstLower)) return null
+
+  return remaining.join('.')
+}
+
+export function isClaimRequested(claimName: string, requestedFields?: string[]): boolean {
+  if (!requestedFields || requestedFields.length === 0) return false
+  const target = claimName.trim().toLowerCase()
+  if (!target) return false
+  return requestedFields.some((field) => {
+    const clean = field.trim().toLowerCase()
+    if (!clean) return false
+    if (clean === target) return true
+    const parts = clean.split('.')
+    return parts[0] === target || parts[parts.length - 1] === target
+  })
+}
+
 function extractAcceptedTypesFromDefinition(
   descriptors: PresentationExchangeDescriptor[] | undefined,
-): { acceptedTypes: string[]; inputDescriptorIds: string[]; purpose?: string } {
+): {
+  acceptedTypes: string[]
+  requestedFields: string[]
+  inputDescriptorIds: string[]
+  purpose?: string
+} {
   const acceptedTypes: string[] = []
+  const requestedFields: string[] = []
   const inputDescriptorIds: string[] = []
   let purpose: string | undefined
 
@@ -105,6 +180,14 @@ function extractAcceptedTypesFromDefinition(
     const cleaned = candidate.trim()
     if (!cleaned || cleaned === 'AnyCredential' || cleaned === 'VerifiableCredential') return
     if (!acceptedTypes.includes(cleaned)) acceptedTypes.push(cleaned)
+  }
+
+  const addRequestedField = (candidate: string) => {
+    const cleaned = candidate.trim()
+    if (!cleaned) return
+    if (!requestedFields.some((existing) => existing.toLowerCase() === cleaned.toLowerCase())) {
+      requestedFields.push(cleaned)
+    }
   }
 
   for (const descriptor of descriptors ?? []) {
@@ -121,26 +204,35 @@ function extractAcceptedTypesFromDefinition(
         ? field.path.filter((p): p is string => typeof p === 'string')
         : []
       const isTypeField = paths.some((p) => /(?:^|\.)(?:type|vct)(?:\[|$|\.)/i.test(p))
-      if (!isTypeField || !field.filter) continue
-      if (typeof field.filter.const === 'string') {
-        addType(field.filter.const)
-      }
-      if (typeof field.filter.pattern === 'string') {
-        const stripped = field.filter.pattern.replace(/^\^/, '').replace(/\$$/, '')
-        for (const part of stripped.split('|')) {
-          const clean = part.replace(/^\(/, '').replace(/\)$/, '').trim()
-          if (clean && !/[\\*+?[\]{}]/.test(clean)) addType(clean)
+      if (isTypeField) {
+        if (!field.filter) continue
+        if (typeof field.filter.const === 'string') {
+          addType(field.filter.const)
         }
-      }
-      if (Array.isArray(field.filter.enum)) {
-        for (const item of field.filter.enum) {
-          if (typeof item === 'string') addType(item)
+        if (typeof field.filter.pattern === 'string') {
+          const stripped = field.filter.pattern.replace(/^\^/, '').replace(/\$$/, '')
+          for (const part of stripped.split('|')) {
+            const clean = part.replace(/^\(/, '').replace(/\)$/, '').trim()
+            if (clean && !/[\\*+?[\]{}]/.test(clean)) addType(clean)
+          }
         }
+        if (Array.isArray(field.filter.enum)) {
+          for (const item of field.filter.enum) {
+            if (typeof item === 'string') addType(item)
+          }
+        }
+        continue
+      }
+
+      if (field.optional === true) continue
+      for (const path of paths) {
+        const claimName = extractClaimNameFromJsonPath(path)
+        if (claimName) addRequestedField(claimName)
       }
     }
   }
 
-  return { acceptedTypes, inputDescriptorIds, purpose }
+  return { acceptedTypes, requestedFields, inputDescriptorIds, purpose }
 }
 
 /**
@@ -170,9 +262,8 @@ export function normalizePresentationRequest(
       throw new Error('OpenID4VP request object is missing nonce.')
     }
     const pd = obj.presentation_definition
-    const { acceptedTypes, inputDescriptorIds, purpose } = extractAcceptedTypesFromDefinition(
-      pd?.input_descriptors,
-    )
+    const { acceptedTypes, requestedFields, inputDescriptorIds, purpose } =
+      extractAcceptedTypesFromDefinition(pd?.input_descriptors)
     const responseMode = typeof obj.response_mode === 'string' ? obj.response_mode : undefined
     const responseUri = typeof obj.response_uri === 'string' ? obj.response_uri : undefined
     const state = typeof obj.state === 'string' ? obj.state : undefined
@@ -183,6 +274,7 @@ export function normalizePresentationRequest(
       audience: clientId,
       nonce,
       acceptedTypes,
+      requestedFields: requestedFields.length > 0 ? requestedFields : undefined,
       responseMode,
       responseUri,
       state,
@@ -198,11 +290,15 @@ export function normalizePresentationRequest(
   const acceptedTypes = Array.isArray(obj.acceptedTypes)
     ? obj.acceptedTypes.filter((t): t is string => typeof t === 'string')
     : []
+  const requestedFields = Array.isArray(obj.requestedFields)
+    ? obj.requestedFields.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+    : []
   return {
     verifier,
     audience,
     nonce,
     acceptedTypes,
+    requestedFields: requestedFields.length > 0 ? requestedFields : undefined,
     responseMode: typeof obj.responseMode === 'string' ? obj.responseMode : undefined,
     responseUri: typeof obj.responseUri === 'string' ? obj.responseUri : undefined,
     state: typeof obj.state === 'string' ? obj.state : undefined,
@@ -273,4 +369,73 @@ export function credentialMatchesRequest(
 ): boolean {
   if (acceptedTypes.length === 0) return true
   return credentialTypes.some((t) => acceptedTypes.includes(t))
+}
+
+export interface VerifierIdentityAssessment {
+  /** Hostname (with port if non-default) where the presentation will actually be sent. */
+  destinationHost: string | null
+  /** Hostname claimed in `client_id` / `verifier` (for HTTPS/HTTP URLs or `did:web:`). */
+  clientIdHost: string | null
+  /** True when `response_uri` host differs from `client_id` host. */
+  hostMismatch: boolean
+  /** True when `client_id` is `did:key:` or a non-web self-asserted identifier. */
+  isSelfAsserted: boolean
+  /** True when the submission destination uses unencrypted `http://`. */
+  isInsecureTransport: boolean
+}
+
+function extractHostFromUrlOrDidWeb(value: string | undefined): string | null {
+  if (!value) return null
+  const trimmed = value.trim()
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    try {
+      return new URL(trimmed).host || null
+    } catch {
+      return null
+    }
+  }
+  if (trimmed.startsWith('did:web:')) {
+    const rawHost = trimmed.slice('did:web:'.length).split(':')[0] ?? ''
+    if (!rawHost) return null
+    try {
+      return decodeURIComponent(rawHost)
+    } catch {
+      return rawHost
+    }
+  }
+  return null
+}
+
+/**
+ * Inspect the verifier's claimed identity (`client_id`) against the actual submission
+ * destination (`response_uri` or verifier URL) for consent integrity warnings.
+ */
+export function analyzeVerifierIdentity(
+  qr: PresentationRequestQrPayload | null,
+  req: PresentationRequestParams | null,
+): VerifierIdentityAssessment {
+  const destinationUrl = req?.responseUri?.trim() || qr?.verifierUrl?.trim() || ''
+  const destinationHost = extractHostFromUrlOrDidWeb(destinationUrl)
+  const verifierRaw = req?.verifier?.trim() || ''
+  const clientIdHost = extractHostFromUrlOrDidWeb(verifierRaw)
+  const hostMismatch = Boolean(
+    destinationHost &&
+      clientIdHost &&
+      destinationHost.toLowerCase() !== clientIdHost.toLowerCase(),
+  )
+  const isSelfAsserted = Boolean(
+    verifierRaw &&
+      (verifierRaw.startsWith('did:key:') ||
+        (!verifierRaw.startsWith('https://') &&
+          !verifierRaw.startsWith('http://') &&
+          !verifierRaw.startsWith('did:web:'))),
+  )
+  const isInsecureTransport = destinationUrl.toLowerCase().startsWith('http://')
+  return {
+    destinationHost,
+    clientIdHost,
+    hostMismatch,
+    isSelfAsserted,
+    isInsecureTransport,
+  }
 }

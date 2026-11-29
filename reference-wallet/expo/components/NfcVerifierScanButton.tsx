@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
+import { ActivityIndicator, AppState, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
 import { Ionicons } from '@expo/vector-icons'
 import { haptics } from '@/lib/haptics'
 import {
@@ -40,11 +40,20 @@ export function NfcVerifierScanButton({
 
   useEffect(() => {
     let alive = true
-    getNfcStatus().then((status) => {
-      if (alive) setNfcStatus(status)
+    const refreshStatus = () => {
+      getNfcStatus().then((status) => {
+        if (alive) setNfcStatus(status)
+      })
+    }
+    refreshStatus()
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        refreshStatus()
+      }
     })
     return () => {
       alive = false
+      sub.remove()
     }
   }, [])
 

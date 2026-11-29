@@ -45,20 +45,34 @@ import {
   credentialSummary,
   extractCredentialExpiryEpoch,
   extractCredentialIssuedEpoch,
+  lightTheme,
 } from '../credentialDisplay'
 import {
   claimIncomingCredentialOffer,
   parseIncomingCredentialQr,
 } from '../credentialOfferIngress'
 import { shouldFetchBackendIssuers } from '../demoBackend'
+import { fetchWithTimeout, isUserAbortError } from '../fetchWithTimeout'
 import { buildIssuerTrustDisplay, loadBackendIssuers, shortDidFingerprint } from '../issuerTrust'
 import { parseOid4VciOfferReference } from '../oid4vciOffer'
-import { fetchPresentationRequestFromQr, notifyDirectPostDeclined } from '../presentationClient'
+import { fetchPresentationRequestFromQr, notifyDirectPostDeclined, submitPresentationToVerifier } from '../presentationClient'
+import {
+  analyzeVerifierIdentity,
+  extractClaimNameFromJsonPath,
+  isClaimRequested,
+  normalizePresentationRequest,
+} from '../presentationRequestQr'
 import { explainPublicVerificationUrlMisscan } from '../publicVerificationUrl'
 import { classifyIncomingPayload, isSupportedDeepLinkUrl, unwrapDeepLinkPayload } from '../qrRouter'
 import { explainOfferScanFailure } from '../qrScanFeedback'
 import { networkErrorHint } from '../resolveIssuerUrl'
-import type { StoredCredential } from '../storage'
+import {
+  addCredential,
+  loadAcceptedIssuers,
+  loadCredentials,
+  resetWallet,
+  type StoredCredential,
+} from '../storage'
 import { mapUserFriendlyError } from '../userFriendlyErrors'
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -590,5 +604,202 @@ describe('v7 UX polish: expired VP errors, raw JS errors, JWE claims, did:web de
     expect(explainOfferScanFailure('https://app.example.com/verify/cred-123')).toBe(
       explainPublicVerificationUrlMisscan(),
     )
+  })
+})
+
+describe('v8 UX & a11y remediation: consent integrity, timeouts, HTTP statuses, SecureStore migration & contrast', () => {
+  const originalFetch = global.fetch
+
+  beforeEach(() => {
+    mockSecureStoreMap.clear()
+    mockAsyncStoreMap.clear()
+  })
+
+  afterEach(() => {
+    global.fetch = originalFetch
+  })
+
+  it('extracts requested claim fields from OpenID4VP presentation_definition and matches claims', () => {
+    expect(extractClaimNameFromJsonPath('$.credentialSubject.role')).toBe('role')
+    expect(extractClaimNameFromJsonPath('$.vc.credentialSubject.given_name')).toBe('given_name')
+    expect(extractClaimNameFromJsonPath('$.role')).toBe('role')
+    expect(extractClaimNameFromJsonPath('$.credentialSubject.address.city')).toBe('address.city')
+    expect(extractClaimNameFromJsonPath('$.type[*]')).toBeNull()
+    expect(extractClaimNameFromJsonPath('$.vct')).toBeNull()
+    expect(extractClaimNameFromJsonPath('$.credentialSubject.id')).toBeNull()
+
+    const normalized = normalizePresentationRequest({
+      client_id: 'https://verifier.example.com',
+      response_mode: 'direct_post',
+      response_uri: 'https://verifier.example.com/oid4vp/response/1',
+      nonce: 'n-123',
+      presentation_definition: {
+        id: 'pd-1',
+        input_descriptors: [
+          {
+            id: 'emp',
+            constraints: {
+              fields: [
+                { path: ['$.type[*]'], filter: { const: 'EmploymentCredential' } },
+                { path: ['$.credentialSubject.role'] },
+                { path: ['$.department'] },
+                { path: ['$.credentialSubject.nickname'], optional: true },
+              ],
+            },
+          },
+        ],
+      },
+    })
+
+    expect(normalized.acceptedTypes).toEqual(['EmploymentCredential'])
+    expect(normalized.requestedFields).toEqual(['role', 'department'])
+    expect(isClaimRequested('role', normalized.requestedFields)).toBe(true)
+    expect(isClaimRequested('department', normalized.requestedFields)).toBe(true)
+    expect(isClaimRequested('nickname', normalized.requestedFields)).toBe(false)
+    expect(isClaimRequested('city', ['address.city'])).toBe(true)
+    expect(isClaimRequested('address', ['address.city'])).toBe(true)
+  })
+
+  it('detects response_uri vs client_id host mismatch, self-asserted did:key verifiers, and HTTP transport', () => {
+    const mismatch = analyzeVerifierIdentity(
+      { v: 1, type: 'trustweave-presentation-request', verifierUrl: 'https://evil.example.org' },
+      {
+        verifier: 'https://bank.example.com',
+        audience: 'https://bank.example.com',
+        nonce: 'n1',
+        acceptedTypes: [],
+        responseUri: 'https://evil.example.org/oid4vp/response/1',
+      },
+    )
+    expect(mismatch.hostMismatch).toBe(true)
+    expect(mismatch.clientIdHost).toBe('bank.example.com')
+    expect(mismatch.destinationHost).toBe('evil.example.org')
+    expect(mismatch.isSelfAsserted).toBe(false)
+    expect(mismatch.isInsecureTransport).toBe(false)
+
+    const selfAsserted = analyzeVerifierIdentity(
+      { v: 1, type: 'trustweave-presentation-request', verifierUrl: 'http://localhost:3000' },
+      {
+        verifier: 'did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH',
+        audience: 'did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH',
+        nonce: 'n2',
+        acceptedTypes: [],
+        responseUri: 'http://localhost:3000/oid4vp/response/2',
+      },
+    )
+    expect(selfAsserted.hostMismatch).toBe(false)
+    expect(selfAsserted.isSelfAsserted).toBe(true)
+    expect(selfAsserted.isInsecureTransport).toBe(true)
+  })
+
+  it('aborts hung requests with fetchWithTimeout and distinguishes user cancel from timeout', async () => {
+    global.fetch = jest.fn(
+      (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('Aborted')))
+        }),
+    ) as typeof fetch
+
+    await expect(fetchWithTimeout('https://slow.example.com', {}, 25)).rejects.toThrow(/timed out/i)
+
+    const controller = new AbortController()
+    const promise = fetchWithTimeout('https://slow.example.com', { signal: controller.signal }, 5000)
+    controller.abort()
+    try {
+      await promise
+      throw new Error('Expected abort')
+    } catch (e) {
+      expect(isUserAbortError(e)).toBe(true)
+    }
+  })
+
+  it('preserves HTTP 401/404/429/500 status codes and maps Session/Request expired & TLS errors cleanly', async () => {
+    for (const status of [401, 404, 429, 500]) {
+      global.fetch = jest.fn(async () =>
+        jsonResponse({ error_description: 'Server rejected request' }, status),
+      ) as typeof fetch
+      await expect(
+        submitPresentationToVerifier(
+          {
+            v: 1,
+            type: 'trustweave-presentation-request',
+            verifierUrl: 'https://verifier.example.com',
+            verifyEndpoint: '/oid4vp/response/1',
+          },
+          'vp-token',
+          'vc+jwt',
+          'nonce-1',
+          undefined,
+          {
+            verifier: 'https://verifier.example.com',
+            audience: 'https://verifier.example.com',
+            nonce: 'nonce-1',
+            acceptedTypes: [],
+            responseMode: 'direct_post',
+            responseUri: 'https://verifier.example.com/oid4vp/response/1',
+          },
+        ),
+      ).rejects.toThrow(`(HTTP ${status})`)
+    }
+
+    expect(mapUserFriendlyError('Session expired').title).toBe('Verification link expired')
+    expect(mapUserFriendlyError('Request expired').title).toBe('Verification link expired')
+    expect(mapUserFriendlyError('ERR_CERT_AUTHORITY_INVALID').title).toBe('Secure connection failed')
+    expect(mapUserFriendlyError('javax.net.ssl.SSLHandshakeException').title).toBe('Secure connection failed')
+  })
+
+  it('migrates credential index and accepted issuers from SecureStore to AsyncStorage and orders newest-first', async () => {
+    const legacyIndex = [
+      {
+        id: 'old-1',
+        format: 'vc+jwt' as const,
+        receivedAt: '2026-01-01T00:00:00Z',
+        issuerDid: 'did:web:legacy.example.com',
+        type: ['VerifiableCredential', 'LegacyBadge'],
+        subjectDid: 'did:key:z6MkHolder',
+        preview: { title: 'Legacy Badge' },
+        selectivelyDisclosable: [],
+      },
+    ]
+    mockSecureStoreMap.set('trustweave-wallet-credential-index', JSON.stringify(legacyIndex))
+    mockSecureStoreMap.set('trustweave-wallet-cred-old-1', 'eyJ.eyJ.sig')
+    mockSecureStoreMap.set(
+      'trustweave-wallet-accepted-issuers',
+      JSON.stringify(['did:web:legacy.example.com']),
+    )
+
+    const loadedIssuers = await loadAcceptedIssuers()
+    expect(loadedIssuers).toEqual(['did:web:legacy.example.com'])
+    expect(mockAsyncStoreMap.has('trustweave-wallet-accepted-issuers')).toBe(true)
+    expect(mockSecureStoreMap.has('trustweave-wallet-accepted-issuers')).toBe(false)
+
+    const loadedBefore = await loadCredentials()
+    expect(loadedBefore.map((c) => c.id)).toEqual(['old-1'])
+    expect(mockAsyncStoreMap.has('trustweave-wallet-credential-index')).toBe(true)
+    expect(mockSecureStoreMap.has('trustweave-wallet-credential-index')).toBe(false)
+
+    const newer: StoredCredential = {
+      id: 'new-2',
+      format: 'vc+jwt',
+      credential: 'eyJ.eyJ2.sig2',
+      receivedAt: '2026-02-01T00:00:00Z',
+      issuerDid: 'did:web:new.example.com',
+      type: ['VerifiableCredential', 'NewBadge'],
+      subjectDid: 'did:key:z6MkHolder',
+      preview: { title: 'New Badge' },
+      selectivelyDisclosable: [],
+    }
+    await addCredential(newer)
+    const loadedAfter = await loadCredentials()
+    expect(loadedAfter.map((c) => c.id)).toEqual(['new-2', 'old-1'])
+    expect(mockSecureStoreMap.has('trustweave-wallet-credential-index')).toBe(false)
+
+    await resetWallet()
+    expect(mockAsyncStoreMap.has('trustweave-wallet-credential-index')).toBe(false)
+    expect(mockAsyncStoreMap.has('trustweave-wallet-accepted-issuers')).toBe(false)
+  })
+
+  it('uses WCAG AA lightTheme.danger (#B91C1C)', () => {
+    expect(lightTheme.danger).toBe('#B91C1C')
   })
 })

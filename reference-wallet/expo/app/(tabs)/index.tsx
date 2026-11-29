@@ -29,11 +29,12 @@ import {
 } from '@/lib/wallet'
 import {
   credentialTrustBadge,
+  formatIssuerLabel,
   humanizeCredentialTitle,
   monoFont,
   useWalletTheme,
 } from '@/lib/credentialDisplay'
-import { setPendingCredentialIdToShare } from '@/lib/pendingScanStore'
+import { notifyOnboardingComplete, setPendingCredentialIdToShare } from '@/lib/pendingScanStore'
 import { mapUserFriendlyError, type FriendlyError } from '@/lib/userFriendlyErrors'
 
 export default function HomeScreen() {
@@ -90,6 +91,7 @@ export default function HomeScreen() {
     })
     haptics.success()
     setPrefs(updated)
+    notifyOnboardingComplete()
   }
 
   const onDelete = (cred: StoredCredential) =>
@@ -117,7 +119,16 @@ export default function HomeScreen() {
     router.push('/present')
   }
 
-  const credentials = state?.credentials ?? []
+  const credentials = useMemo(() => {
+    const raw = state?.credentials ?? []
+    return [...raw].sort((a, b) => {
+      const ta = Date.parse(a.receivedAt)
+      const tb = Date.parse(b.receivedAt)
+      if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return tb - ta
+      return 0
+    })
+  }, [state?.credentials])
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
     if (!q) return credentials
@@ -127,6 +138,7 @@ export default function HomeScreen() {
         humanizeCredentialTitle(c.preview.title).toLowerCase().includes(q) ||
         (c.preview.subtitle ?? '').toLowerCase().includes(q) ||
         (c.issuerName ?? '').toLowerCase().includes(q) ||
+        formatIssuerLabel(c.issuerDid, c.issuerName).toLowerCase().includes(q) ||
         c.type.some((ty) => ty.toLowerCase().includes(q)),
     )
   }, [credentials, query])
@@ -213,6 +225,8 @@ export default function HomeScreen() {
         <ScrollView
           style={s.flex}
           contentContainerStyle={s.container}
+          keyboardDismissMode="on-drag"
+          keyboardShouldPersistTaps="handled"
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
@@ -223,7 +237,9 @@ export default function HomeScreen() {
           }
         >
           <View style={s.hero}>
-            <Text style={[s.heroTitle, { color: t.text }]}>My credentials</Text>
+            <Text style={[s.heroTitle, { color: t.text }]} accessibilityRole="header">
+              My credentials
+            </Text>
             <Text style={[s.heroSub, { color: t.textMuted }]}>
               {count === 0
                 ? 'Private IDs, diplomas, and passes on this device.'
@@ -241,6 +257,7 @@ export default function HomeScreen() {
                 },
               ]}
               accessibilityRole="alert"
+              accessibilityLiveRegion="polite"
             >
               <Ionicons
                 name={attentionStats.expired > 0 ? 'alert-circle-outline' : 'time-outline'}

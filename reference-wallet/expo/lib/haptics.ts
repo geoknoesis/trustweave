@@ -14,9 +14,9 @@ interface ExpoHapticsModule {
 function loadOptionalHaptics(): ExpoHapticsModule | null {
   if (Platform.OS === 'web') return null
   try {
-    const modName = 'expo-haptics'
+    // Static require so Metro bundles `expo-haptics` for iOS and Android.
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    return require(modName) as ExpoHapticsModule
+    return require('expo-haptics') as ExpoHapticsModule
   } catch {
     return null
   }

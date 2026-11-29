@@ -103,7 +103,7 @@ export async function addCredential(cred: StoredCredential): Promise<void> {
   localStorage.setItem(CRED_PREFIX + cred.id, cred.credential)
   const index = await loadIndex()
   const { credential: _, ...meta } = cred
-  index.push(meta)
+  index.unshift(meta)
   await saveIndex(index)
 }
 
@@ -125,7 +125,8 @@ export async function upsertCredential(
     const idx = index.findIndex((c) => c.id === existing.id)
     if (idx >= 0) {
       const { credential: _, ...meta } = updated
-      index[idx] = meta
+      index.splice(idx, 1)
+      index.unshift(meta)
       await saveIndex(index)
     }
     return { credential: updated, replaced: true }

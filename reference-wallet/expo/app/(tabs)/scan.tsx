@@ -142,11 +142,20 @@ export default function ScanScreen() {
 
   const permanentlyDenied = Boolean(permission && !permission.granted && !permission.canAskAgain)
 
+  const closeManualModal = () => {
+    setNotice(null)
+    setManualOpen(false)
+  }
+
   return (
     <SafeAreaView style={s.root} edges={['top']}>
-      {isFocused ? <StatusBar style="light" /> : null}
+      {isFocused ? (
+        <StatusBar style={manualOpen ? (t.isDark ? 'light' : 'dark') : 'light'} />
+      ) : null}
       <View style={s.topBar}>
-        <Text style={s.topTitle}>Scan or tap</Text>
+        <Text style={s.topTitle} accessibilityRole="header">
+          Scan or tap
+        </Text>
         <View style={s.topActions}>
           {permission?.granted ? (
             <Pressable
@@ -271,7 +280,11 @@ export default function ScanScreen() {
         ) : null}
 
         {notice ? (
-          <View style={s.errorBanner} accessibilityLiveRegion="polite">
+          <View
+            style={s.errorBanner}
+            accessibilityRole="alert"
+            accessibilityLiveRegion="polite"
+          >
             <Ionicons name="alert-circle-outline" size={18} color="#FCA5A5" />
             <Text style={s.errorText}>{notice}</Text>
           </View>
@@ -306,7 +319,7 @@ export default function ScanScreen() {
         visible={manualOpen}
         animationType="slide"
         presentationStyle="pageSheet"
-        onRequestClose={() => setManualOpen(false)}
+        onRequestClose={closeManualModal}
       >
         <SafeAreaView style={[s.modalSafe, { backgroundColor: t.bg }]} edges={['top', 'bottom']}>
           <KeyboardAvoidingView
@@ -318,12 +331,15 @@ export default function ScanScreen() {
               keyboardShouldPersistTaps="handled"
             >
               <View style={s.modalHead}>
-                <Text style={[s.modalTitle, { color: t.text }]}>Enter link or code</Text>
+                <Text style={[s.modalTitle, { color: t.text }]} accessibilityRole="header">
+                  Enter link or code
+                </Text>
                 <Pressable
-                  onPress={() => setManualOpen(false)}
+                  onPress={closeManualModal}
                   hitSlop={12}
                   style={s.modalCloseBtn}
                   accessibilityRole="button"
+                  accessibilityLabel="Close manual entry"
                 >
                   <Text style={[s.closeText, { color: t.primary }]}>Close</Text>
                 </Pressable>
@@ -351,12 +367,19 @@ export default function ScanScreen() {
                 }}
                 placeholder="https://… or openid-credential-offer://…"
                 placeholderTextColor={t.textMuted}
+                accessibilityLabel="Credential offer link or verification request"
                 multiline
                 autoCapitalize="none"
                 autoCorrect={false}
               />
               {notice ? (
-                <Text style={[s.modalError, { color: t.danger }]}>{notice}</Text>
+                <Text
+                  style={[s.modalError, { color: t.danger }]}
+                  accessibilityRole="alert"
+                  accessibilityLiveRegion="polite"
+                >
+                  {notice}
+                </Text>
               ) : null}
               <TouchableOpacity
                 style={[s.primaryBtn, { backgroundColor: t.primary }, !paste.trim() && s.disabled]}

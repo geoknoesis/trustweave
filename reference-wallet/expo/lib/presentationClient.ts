@@ -1,3 +1,4 @@
+import { fetchWithTimeout, formatHttpError } from './fetchWithTimeout'
 import {
   normalizePresentationRequest,
   type PresentationRequestParams,
@@ -15,7 +16,7 @@ function resolveVerifierUrl(verifierUrl: string, fallbackBaseUrl?: string): stri
 export async function fetchPresentationRequestFromQr(
   qr: PresentationRequestQrPayload,
   fallbackBaseUrl?: string,
-  options: { developerMode?: boolean } = {},
+  options: { developerMode?: boolean; signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<PresentationRequestParams> {
   if (qr.presentationRequest) {
     return qr.presentationRequest
@@ -23,16 +24,15 @@ export async function fetchPresentationRequestFromQr(
   const base = resolveVerifierUrl(qr.verifierUrl, fallbackBaseUrl)
   const url = requestUrl(qr, base)
   try {
-    const res = await fetch(url, { headers: { accept: 'application/json' } })
+    const res = await fetchWithTimeout(
+      url,
+      { headers: { accept: 'application/json' }, signal: options.signal },
+      options.timeoutMs,
+    )
     if (!res.ok) {
       const errBody = (await res.json().catch(() => ({}))) as { error?: string; error_description?: string }
       const detail = errBody.error_description ?? errBody.error
-      const msg = detail
-        ? res.status === 410 && !/\bHTTP\s+410\b/i.test(detail)
-          ? `${detail} (HTTP 410)`
-          : detail
-        : `Verifier request HTTP ${res.status}`
-      throw new Error(msg)
+      throw new Error(formatHttpError(detail, res.status, 'Verifier request failed'))
     }
     const normalized = normalizePresentationRequest(await res.json(), base)
     if (normalized.responseUri) {
@@ -89,7 +89,7 @@ export async function submitPresentationToVerifier(
   expectedNonce: string,
   fallbackBaseUrl?: string,
   requestParams?: PresentationRequestParams,
-  options: { developerMode?: boolean } = {},
+  options: { developerMode?: boolean; signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<VerificationResponse> {
   const base = resolveVerifierUrl(qr.verifierUrl, fallbackBaseUrl)
   const directPost = isDirectPostSubmission(qr, requestParams)
@@ -106,14 +106,19 @@ export async function submitPresentationToVerifier(
       if (requestParams?.state) {
         formParts.push(`state=${encodeURIComponent(requestParams.state)}`)
       }
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/x-www-form-urlencoded',
-          accept: 'application/json',
+      const res = await fetchWithTimeout(
+        url,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/x-www-form-urlencoded',
+            accept: 'application/json',
+          },
+          body: formParts.join('&'),
+          signal: options.signal,
         },
-        body: formParts.join('&'),
-      })
+        options.timeoutMs,
+      )
       const body = (await res.json().catch(() => ({}))) as {
         status?: string
         valid?: boolean
@@ -123,12 +128,7 @@ export async function submitPresentationToVerifier(
       }
       if (!res.ok) {
         const detail = body.error_description ?? body.error
-        const msg = detail
-          ? res.status === 410 && !/\bHTTP\s+410\b/i.test(detail)
-            ? `${detail} (HTTP 410)`
-            : detail
-          : `Verify HTTP ${res.status}`
-        throw new Error(msg)
+        throw new Error(formatHttpError(detail, res.status, 'Verification submission failed'))
       }
       if (typeof body.valid === 'boolean') {
         return {
@@ -150,20 +150,20 @@ export async function submitPresentationToVerifier(
       }
     }
 
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ presentation, format, expectedNonce }),
-    })
+    const res = await fetchWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ presentation, format, expectedNonce }),
+        signal: options.signal,
+      },
+      options.timeoutMs,
+    )
     if (!res.ok) {
-      const body = (await res.json().catch(() => ({}))) as { error?: string }
-      const detail = body.error
-      const msg = detail
-        ? res.status === 410 && !/\bHTTP\s+410\b/i.test(detail)
-          ? `${detail} (HTTP 410)`
-          : detail
-        : `Verify HTTP ${res.status}`
-      throw new Error(msg)
+      const body = (await res.json().catch(() => ({}))) as { error?: string; error_description?: string }
+      const detail = body.error_description ?? body.error
+      throw new Error(formatHttpError(detail, res.status, 'Verification failed'))
     }
     return (await res.json()) as VerificationResponse
   } catch (e) {

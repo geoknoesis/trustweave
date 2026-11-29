@@ -10,6 +10,20 @@ import type { PresentationRequestQrPayload } from './presentationRequestQr'
 let pendingOfferRaw: string | null = null
 let pendingPresentationQr: PresentationRequestQrPayload | null = null
 let pendingCredentialIdToShare: string | null = null
+const onboardingListeners = new Set<() => void>()
+
+export function subscribeOnboardingComplete(listener: () => void): () => void {
+  onboardingListeners.add(listener)
+  return () => {
+    onboardingListeners.delete(listener)
+  }
+}
+
+export function notifyOnboardingComplete(): void {
+  for (const listener of onboardingListeners) {
+    listener()
+  }
+}
 
 export function setPendingOfferRaw(raw: string): void {
   pendingOfferRaw = raw

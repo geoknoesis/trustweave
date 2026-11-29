@@ -33,9 +33,13 @@ function activityMeta(kind: ActivityKind): {
   }
 }
 
-function formatCounterparty(cp?: string): string | null {
+function formatCounterparty(cp: string | undefined, kind: ActivityKind): string | null {
   if (!cp) return null
-  if (cp.startsWith('did:')) return `Issuer · ${shortDidFingerprint(cp)}`
+  if (cp.startsWith('did:web:')) return shortDidFingerprint(cp)
+  if (cp.startsWith('did:')) {
+    const label = kind === 'shared' ? 'Verifier' : 'Issuer'
+    return `${label} · ${shortDidFingerprint(cp)}`
+  }
   return cp
 }
 
@@ -93,7 +97,12 @@ export default function ActivityScreen() {
           A private record of credentials added and shared from this phone.
         </Text>
         {entries.length > 0 ? (
-          <TouchableOpacity onPress={handleClear} hitSlop={10} accessibilityRole="button">
+          <TouchableOpacity
+            style={s.clearBtn}
+            onPress={handleClear}
+            hitSlop={6}
+            accessibilityRole="button"
+          >
             <Text style={[s.clearText, { color: t.primary }]}>Clear</Text>
           </TouchableOpacity>
         ) : null}
@@ -113,7 +122,7 @@ export default function ActivityScreen() {
         <View style={[s.listCard, { backgroundColor: t.surface, borderColor: t.border }]}>
           {entries.map((entry, idx) => {
             const meta = activityMeta(entry.kind)
-            const cp = formatCounterparty(entry.counterparty)
+            const cp = formatCounterparty(entry.counterparty, entry.kind)
             const toneBg =
               entry.status === 'failed'
                 ? t.dangerBg
@@ -175,6 +184,7 @@ const s = StyleSheet.create({
   container: { padding: 16, gap: 14, paddingBottom: 32 },
   headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   heroSub: { fontSize: 14, lineHeight: 20 },
+  clearBtn: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 6 },
   clearText: { fontSize: 14, fontWeight: '700' },
   emptyCard: {
     borderRadius: 16,

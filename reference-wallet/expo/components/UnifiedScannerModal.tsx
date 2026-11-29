@@ -1,20 +1,24 @@
 import { useEffect, useRef, useState } from 'react'
 import {
+  ActivityIndicator,
   KeyboardAvoidingView,
+  Linking,
   Modal,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
-  Vibration,
   View,
 } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { CameraView, useCameraPermissions } from 'expo-camera'
 import { Ionicons } from '@expo/vector-icons'
+import { readClipboardText } from '@/lib/clipboard'
 import { monoFont, useWalletTheme } from '@/lib/credentialDisplay'
+import { haptics } from '@/lib/haptics'
 
 export interface QrScannerSheetProps {
   visible: boolean
@@ -27,12 +31,16 @@ export interface QrScannerSheetProps {
   onClose: () => void
 }
 
+const REJECT_COOLDOWN_MS = 1600
+
 /**
  * Shared full-bleed QR camera modal with:
- * - Guaranteed `handledRef` reset on every open (fixes the stale second-scan bug)
+ * - Guaranteed `handledRef` & cooldown reset on every open
+ * - 1600ms rejection cooldown so `onBarcodeScanned` never spams 20x/sec
+ * - Clean camera permission loading / permanently-denied Open Settings state
  * - SafeAreaView support for notch / Dynamic Island / gesture bar
  * - Centered viewfinder reticle + flashlight torch toggle
- * - Secondary manual link/code entry sheet with KeyboardAvoidingView
+ * - Manual link/code entry with 1-tap Paste from clipboard + KeyboardAvoidingView + ScrollView
  */
 export function QrScannerSheet({
   visible,
@@ -50,11 +58,13 @@ export function QrScannerSheet({
   const [paste, setPaste] = useState('')
   const [error, setError] = useState<string | null>(null)
   const handledRef = useRef(false)
+  const cooldownUntilRef = useRef(0)
 
   // Always reset lock & transient UI state whenever the modal opens.
   useEffect(() => {
     if (visible) {
       handledRef.current = false
+      cooldownUntilRef.current = 0
       setError(null)
       setTorch(false)
       setManualOpen(false)
@@ -62,18 +72,36 @@ export function QrScannerSheet({
     }
   }, [visible])
 
-  const handleRaw = (raw: string) => {
+  const handleRaw = (raw: string, fromCamera: boolean) => {
     if (handledRef.current) return
+    if (fromCamera && Date.now() < cooldownUntilRef.current) return
     const rejection = onValidateAndAccept(raw)
     if (rejection) {
+      if (fromCamera) {
+        cooldownUntilRef.current = Date.now() + REJECT_COOLDOWN_MS
+      }
+      haptics.warning()
       setError(rejection)
       return
     }
     handledRef.current = true
-    Vibration.vibrate(20)
+    haptics.success()
     setError(null)
     onClose()
   }
+
+  const handlePasteFromClipboard = async () => {
+    const clip = await readClipboardText()
+    if (clip) {
+      haptics.selection()
+      setPaste(clip)
+      if (error) setError(null)
+    } else {
+      setError('Clipboard is empty or unavailable. Long-press the box below to paste.')
+    }
+  }
+
+  const permanentlyDenied = Boolean(permission && !permission.granted && !permission.canAskAgain)
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
@@ -91,7 +119,10 @@ export function QrScannerSheet({
           <Text style={s.topTitle}>{title}</Text>
           {permission?.granted && !manualOpen ? (
             <Pressable
-              onPress={() => setTorch((v) => !v)}
+              onPress={() => {
+                haptics.selection()
+                setTorch((v) => !v)
+              }}
               hitSlop={12}
               style={s.iconBtn}
               accessibilityRole="button"
@@ -107,72 +138,98 @@ export function QrScannerSheet({
 
         {manualOpen ? (
           <KeyboardAvoidingView
-            style={[s.manualWrap, { backgroundColor: t.bg }]}
-            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            style={[s.flex, { backgroundColor: t.bg }]}
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           >
-            <Text style={[s.manualTitle, { color: t.text }]}>Enter link or code manually</Text>
-            <Text style={[s.manualSub, { color: t.textMuted }]}>{subtitle}</Text>
-            <TextInput
-              style={[
-                s.input,
-                {
-                  backgroundColor: t.surface,
-                  borderColor: t.border,
-                  color: t.text,
-                },
-              ]}
-              value={paste}
-              onChangeText={(text) => {
-                setPaste(text)
-                if (error) setError(null)
-              }}
-              placeholder={manualPlaceholder}
-              placeholderTextColor={t.textMuted}
-              multiline
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
-            {error ? (
-              <View style={[s.errorBanner, { backgroundColor: t.dangerBg, borderColor: t.danger }]}>
-                <Ionicons name="alert-circle-outline" size={18} color={t.danger} />
-                <Text style={[s.errorText, { color: t.danger }]}>{error}</Text>
-              </View>
-            ) : null}
-            <TouchableOpacity
-              style={[s.primaryBtn, { backgroundColor: t.primary }, !paste.trim() && s.disabled]}
-              disabled={!paste.trim()}
-              onPress={() => handleRaw(paste)}
-              accessibilityRole="button"
+            <ScrollView
+              contentContainerStyle={s.manualWrap}
+              keyboardShouldPersistTaps="handled"
             >
-              <Text style={[s.primaryBtnText, { color: t.onPrimary }]}>{manualSubmitLabel}</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={s.switchModeBtn}
-              onPress={() => {
-                setError(null)
-                setManualOpen(false)
-              }}
-              accessibilityRole="button"
-            >
-              <Ionicons name="camera-outline" size={18} color={t.primary} />
-              <Text style={[s.switchModeText, { color: t.primary }]}>Back to camera</Text>
-            </TouchableOpacity>
+              <Text style={[s.manualTitle, { color: t.text }]}>Enter link or code manually</Text>
+              <Text style={[s.manualSub, { color: t.textMuted }]}>{subtitle}</Text>
+
+              <TouchableOpacity
+                style={[s.pasteBtn, { borderColor: t.border, backgroundColor: t.surface }]}
+                onPress={() => void handlePasteFromClipboard()}
+                accessibilityRole="button"
+                accessibilityLabel="Paste from clipboard"
+              >
+                <Ionicons name="clipboard-outline" size={16} color={t.primary} />
+                <Text style={[s.pasteBtnText, { color: t.primary }]}>Paste from clipboard</Text>
+              </TouchableOpacity>
+
+              <TextInput
+                style={[
+                  s.input,
+                  {
+                    backgroundColor: t.surface,
+                    borderColor: t.border,
+                    color: t.text,
+                  },
+                ]}
+                value={paste}
+                onChangeText={(text) => {
+                  setPaste(text)
+                  if (error) setError(null)
+                }}
+                placeholder={manualPlaceholder}
+                placeholderTextColor={t.textMuted}
+                multiline
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+              {error ? (
+                <View style={[s.errorBanner, { backgroundColor: t.dangerBg, borderColor: t.danger }]}>
+                  <Ionicons name="alert-circle-outline" size={18} color={t.danger} />
+                  <Text style={[s.errorText, { color: t.danger }]}>{error}</Text>
+                </View>
+              ) : null}
+              <TouchableOpacity
+                style={[s.primaryBtn, { backgroundColor: t.primary }, !paste.trim() && s.disabled]}
+                disabled={!paste.trim()}
+                onPress={() => handleRaw(paste, false)}
+                accessibilityRole="button"
+              >
+                <Text style={[s.primaryBtnText, { color: t.onPrimary }]}>{manualSubmitLabel}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={s.switchModeBtn}
+                onPress={() => {
+                  setError(null)
+                  setManualOpen(false)
+                }}
+                accessibilityRole="button"
+              >
+                <Ionicons name="camera-outline" size={18} color={t.primary} />
+                <Text style={[s.switchModeText, { color: t.primary }]}>Back to camera</Text>
+              </TouchableOpacity>
+            </ScrollView>
           </KeyboardAvoidingView>
         ) : (
           <View style={s.cameraStage}>
-            {!permission?.granted ? (
+            {permission === null ? (
+              <View style={s.permLoading}>
+                <ActivityIndicator color="#FFFFFF" />
+              </View>
+            ) : !permission.granted ? (
               <View style={[s.permCard, { backgroundColor: t.surface, borderColor: t.border }]}>
                 <Ionicons name="camera-outline" size={44} color={t.primary} />
-                <Text style={[s.permTitle, { color: t.text }]}>Camera access needed</Text>
+                <Text style={[s.permTitle, { color: t.text }]}>
+                  {permanentlyDenied ? 'Camera access is turned off in Settings' : 'Camera access needed'}
+                </Text>
                 <Text style={[s.permBody, { color: t.textMuted }]}>
-                  TrustWeave uses your camera only to scan credential and verification QR codes.
+                  {permanentlyDenied
+                    ? 'Enable camera permission for TrustWeave in your device settings to scan QR codes, or enter links manually below.'
+                    : 'TrustWeave uses your camera only to scan credential and verification QR codes.'}
                 </Text>
                 <TouchableOpacity
                   style={[s.primaryBtn, { backgroundColor: t.primary, width: '100%' }]}
-                  onPress={requestPermission}
+                  onPress={permanentlyDenied ? () => void Linking.openSettings() : requestPermission}
                   accessibilityRole="button"
                 >
-                  <Text style={[s.primaryBtnText, { color: t.onPrimary }]}>Allow camera</Text>
+                  <Text style={[s.primaryBtnText, { color: t.onPrimary }]}>
+                    {permanentlyDenied ? 'Open Settings' : 'Allow camera'}
+                  </Text>
                 </TouchableOpacity>
               </View>
             ) : (
@@ -182,7 +239,7 @@ export function QrScannerSheet({
                   facing="back"
                   enableTorch={torch}
                   barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
-                  onBarcodeScanned={({ data }) => handleRaw(data)}
+                  onBarcodeScanned={({ data }) => handleRaw(data, true)}
                 />
                 <View style={s.overlay} pointerEvents="none">
                   <View style={s.reticle}>
@@ -228,6 +285,7 @@ const CORNER_WIDTH = 4
 
 const s = StyleSheet.create({
   root: { flex: 1 },
+  flex: { flex: 1 },
   topBar: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -245,6 +303,7 @@ const s = StyleSheet.create({
   },
   topTitle: { color: '#FFFFFF', fontSize: 17, fontWeight: '700' },
   cameraStage: { flex: 1, justifyContent: 'space-between' },
+  permLoading: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   cameraContainer: { flex: 1, overflow: 'hidden', borderRadius: 20, marginHorizontal: 12 },
   overlay: {
     position: 'absolute',
@@ -292,7 +351,7 @@ const s = StyleSheet.create({
     gap: 12,
     borderWidth: 1,
   },
-  permTitle: { fontSize: 18, fontWeight: '700' },
+  permTitle: { fontSize: 18, fontWeight: '700', textAlign: 'center' },
   permBody: { fontSize: 14, textAlign: 'center', lineHeight: 20 },
   bottomPanel: { padding: 16, gap: 10 },
   manualLinkBtn: {
@@ -305,9 +364,20 @@ const s = StyleSheet.create({
     backgroundColor: 'rgba(255,255,255,0.12)',
   },
   manualLinkText: { color: '#F8FAFC', fontSize: 15, fontWeight: '600' },
-  manualWrap: { flex: 1, padding: 20, gap: 12 },
+  manualWrap: { flexGrow: 1, padding: 20, gap: 12 },
   manualTitle: { fontSize: 20, fontWeight: '700' },
   manualSub: { fontSize: 14, lineHeight: 20 },
+  pasteBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 6,
+    paddingHorizontal: 14,
+    minHeight: 44,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  pasteBtnText: { fontSize: 14, fontWeight: '600' },
   input: {
     borderWidth: 1,
     borderRadius: 12,

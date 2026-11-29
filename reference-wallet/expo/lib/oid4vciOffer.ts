@@ -1,5 +1,6 @@
 /**
- * Parse OpenID4VCI credential offers (by-value in QR) for wallet redemption.
+ * Parse OpenID4VCI credential offers (by-value `credential_offer` AND by-reference
+ * `credential_offer_uri`) for wallet redemption.
  * Supports the SaaS demo offer shape and standard pre-authorized_code grants.
  */
 export interface Oid4VciPreAuthorizedOffer {
@@ -8,14 +9,24 @@ export interface Oid4VciPreAuthorizedOffer {
   credentialConfigurationIds: string[]
 }
 
+export interface Oid4VciOfferUriReference {
+  offerUri: string
+}
+
 function parseQueryString(query: string): Map<string, string> {
   const params = new Map<string, string>()
   if (!query) return params
   for (const part of query.split('&')) {
-    const [rawKey, rawVal = ''] = part.split('=')
-    const key = decodeURIComponent(rawKey.replace(/\+/g, ' '))
-    const val = decodeURIComponent(rawVal.replace(/\+/g, ' '))
-    params.set(key, val)
+    const eqIdx = part.indexOf('=')
+    const rawKey = eqIdx >= 0 ? part.slice(0, eqIdx) : part
+    const rawVal = eqIdx >= 0 ? part.slice(eqIdx + 1) : ''
+    try {
+      const key = decodeURIComponent(rawKey.replace(/\+/g, ' '))
+      const val = decodeURIComponent(rawVal.replace(/\+/g, ' '))
+      params.set(key, val)
+    } catch {
+      // skip malformed query parameter
+    }
   }
   return params
 }
@@ -30,7 +41,7 @@ function extractPreAuthorizedCode(offer: Record<string, unknown>): string | null
   return typeof code === 'string' && code.trim() ? code.trim() : null
 }
 
-function parseOfferObject(raw: unknown): Oid4VciPreAuthorizedOffer | null {
+export function parseOid4VciOfferObject(raw: unknown): Oid4VciPreAuthorizedOffer | null {
   if (!raw || typeof raw !== 'object') return null
   const offer = raw as Record<string, unknown>
   const issuerBase = typeof offer.credential_issuer === 'string' ? offer.credential_issuer.trim() : ''
@@ -42,16 +53,60 @@ function parseOfferObject(raw: unknown): Oid4VciPreAuthorizedOffer | null {
   return { issuerBase, preAuthorizedCode, credentialConfigurationIds: configIds }
 }
 
+function isHttpUrl(value: string): boolean {
+  const trimmed = value.trim()
+  if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) return false
+  try {
+    const u = new URL(trimmed)
+    return u.protocol === 'http:' || u.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Parse a by-reference OpenID4VCI credential offer URI (`credential_offer_uri=...`),
+ * e.g. `openid-credential-offer://?credential_offer_uri=https%3A%2F%2F...`
+ * or `https://issuer.example/offer?credential_offer_uri=https%3A%2F%2F...`.
+ */
+export function parseOid4VciOfferReference(raw: string): Oid4VciOfferUriReference | null {
+  const trimmed = raw.trim()
+
+  if (trimmed.toLowerCase().startsWith('openid-credential-offer://')) {
+    const query = trimmed.includes('?') ? trimmed.slice(trimmed.indexOf('?') + 1) : ''
+    const params = parseQueryString(query)
+    const uri = params.get('credential_offer_uri')?.trim()
+    if (uri && isHttpUrl(uri)) {
+      return { offerUri: uri }
+    }
+    return null
+  }
+
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    try {
+      const url = new URL(trimmed)
+      const uri = url.searchParams.get('credential_offer_uri')?.trim()
+      if (uri && isHttpUrl(uri)) {
+        return { offerUri: uri }
+      }
+    } catch {
+      return null
+    }
+  }
+
+  return null
+}
+
 export function parseOid4VciCredentialOffer(raw: string): Oid4VciPreAuthorizedOffer | null {
   const trimmed = raw.trim()
 
-  if (trimmed.startsWith('openid-credential-offer://')) {
+  if (trimmed.toLowerCase().startsWith('openid-credential-offer://')) {
     const query = trimmed.includes('?') ? trimmed.slice(trimmed.indexOf('?') + 1) : ''
     const params = parseQueryString(query)
     const encoded = params.get('credential_offer')
     if (encoded) {
       try {
-        return parseOfferObject(JSON.parse(encoded) as Record<string, unknown>)
+        return parseOid4VciOfferObject(JSON.parse(encoded) as Record<string, unknown>)
       } catch {
         return null
       }
@@ -63,7 +118,7 @@ export function parseOid4VciCredentialOffer(raw: string): Oid4VciPreAuthorizedOf
       const url = new URL(trimmed)
       const encoded = url.searchParams.get('credential_offer')
       if (encoded) {
-        return parseOfferObject(JSON.parse(encoded) as Record<string, unknown>)
+        return parseOid4VciOfferObject(JSON.parse(encoded) as Record<string, unknown>)
       }
     } catch {
       return null
@@ -73,7 +128,7 @@ export function parseOid4VciCredentialOffer(raw: string): Oid4VciPreAuthorizedOf
   try {
     const parsed = JSON.parse(trimmed) as Record<string, unknown>
     if (parsed.credential_issuer || parsed.grants) {
-      return parseOfferObject(parsed)
+      return parseOid4VciOfferObject(parsed)
     }
   } catch {
     return null

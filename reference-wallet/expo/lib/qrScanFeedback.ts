@@ -1,6 +1,5 @@
-import { parseHostedClaimUrl } from './credentialOfferIngress'
+import { parseIncomingCredentialQr } from './credentialOfferIngress'
 import { parseCredentialOfferQr } from './credentialOfferQr'
-import { parseOid4VciCredentialOffer } from './oid4vciOffer'
 import { parsePresentationRequestQr } from './presentationRequestQr'
 import { explainPublicVerificationUrlMisscan, parsePublicVerificationUrl } from './publicVerificationUrl'
 
@@ -12,7 +11,7 @@ export function explainOfferScanFailure(raw: string): string {
     return 'This is a verification request QR. Use the Scan tab to share a credential.'
   }
 
-  if (parseOid4VciCredentialOffer(trimmed) || parseHostedClaimUrl(trimmed)) {
+  if (parseIncomingCredentialQr(trimmed)) {
     return 'Credential offer recognized. Receiving your credential…'
   }
 
@@ -42,7 +41,7 @@ export function explainVerifierScanFailure(raw: string): string {
     return explainPublicVerificationUrlMisscan()
   }
 
-  if (parseCredentialOfferQr(trimmed) || parseOid4VciCredentialOffer(trimmed) || parseHostedClaimUrl(trimmed)) {
+  if (parseIncomingCredentialQr(trimmed)) {
     return 'This is a credential offer QR. Use the Scan tab to add it to your wallet first.'
   }
 

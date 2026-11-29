@@ -1,13 +1,13 @@
 import { Platform, useColorScheme } from 'react-native'
 import { b64uDecodeString } from './crypto'
-import { extractClaimsForDisplay, humanClaimName } from './credentialClaims'
+import { extractClaimsForDisplay, formatClaimValue, humanClaimName, humanizeCredentialTitle } from './credentialClaims'
 import { shortDidFingerprint } from './issuerTrust'
 import { decodeSdJwtVc } from './sdjwt'
 import type { StoredCredential } from './storage'
 
-export { humanClaimName }
+export { humanClaimName, humanizeCredentialTitle }
 
-const ACCENTS = ['#003399', '#1e3a8a', '#0d9488', '#6d28d9', '#0369a1', '#b45309']
+const ACCENTS = ['#003399', '#1e3a8a', '#0f766e', '#6d28d9', '#0369a1', '#b45309']
 
 export function credentialAccent(title: string): string {
   let hash = 0
@@ -64,6 +64,63 @@ export interface StatusBadge {
   label: string
   tone: TrustBadgeTone
   icon: 'checkmark-circle' | 'shield-checkmark' | 'alert-circle' | 'time' | 'document-outline'
+}
+
+export function formatDateFromEpoch(epochSeconds: number): string {
+  try {
+    return new Date(epochSeconds * 1000).toLocaleDateString(undefined, {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    })
+  } catch {
+    return String(epochSeconds)
+  }
+}
+
+export function extractCredentialIssuedEpoch(cred: Pick<StoredCredential, 'format' | 'credential'>): number | null {
+  try {
+    if (cred.format === 'vc+sd-jwt') {
+      const decoded = decodeSdJwtVc(cred.credential)
+      if (typeof decoded.issuerPayload.iat === 'number') return Math.trunc(decoded.issuerPayload.iat)
+      if (typeof decoded.issuerPayload.nbf === 'number') return Math.trunc(decoded.issuerPayload.nbf)
+      return null
+    }
+    if (cred.format === 'vc+jwt') {
+      const parts = cred.credential.split('.')
+      if (parts.length !== 3) return null
+      const payload = JSON.parse(b64uDecodeString(parts[1])) as {
+        iat?: unknown
+        nbf?: unknown
+        vc?: { validFrom?: unknown; issuanceDate?: unknown }
+      }
+      if (typeof payload.iat === 'number') return Math.trunc(payload.iat)
+      if (typeof payload.nbf === 'number') return Math.trunc(payload.nbf)
+      const iso =
+        typeof payload.vc?.validFrom === 'string'
+          ? payload.vc.validFrom
+          : typeof payload.vc?.issuanceDate === 'string'
+            ? payload.vc.issuanceDate
+            : null
+      if (iso) {
+        const ms = Date.parse(iso)
+        return Number.isFinite(ms) ? Math.floor(ms / 1000) : null
+      }
+      return null
+    }
+    const parsed = JSON.parse(cred.credential) as { validFrom?: unknown; issuanceDate?: unknown }
+    const iso =
+      typeof parsed.validFrom === 'string'
+        ? parsed.validFrom
+        : typeof parsed.issuanceDate === 'string'
+          ? parsed.issuanceDate
+          : null
+    if (!iso) return null
+    const ms = Date.parse(iso)
+    return Number.isFinite(ms) ? Math.floor(ms / 1000) : null
+  } catch {
+    return null
+  }
 }
 
 export function extractCredentialExpiryEpoch(cred: Pick<StoredCredential, 'format' | 'credential'>): number | null {
@@ -161,9 +218,9 @@ export function extractShareableClaimDetails(cred: StoredCredential): ShareableC
     if (value === null && Object.prototype.hasOwnProperty.call(sdValues, name)) {
       const raw = sdValues[name]
       if (typeof raw === 'string' || typeof raw === 'number' || typeof raw === 'boolean') {
-        value = String(raw)
+        value = formatClaimValue(raw)
       } else if (Array.isArray(raw)) {
-        value = raw.map(String).join(', ')
+        value = raw.map((item) => (typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean' ? formatClaimValue(item) : String(item))).join(', ')
       } else if (raw && typeof raw === 'object') {
         value = Object.values(raw as Record<string, unknown>)
           .filter((v) => typeof v === 'string' || typeof v === 'number')
@@ -179,13 +236,14 @@ export function extractShareableClaimDetails(cred: StoredCredential): ShareableC
 }
 
 export function credentialSummary(c: StoredCredential) {
+  const title = humanizeCredentialTitle(c.preview.title)
   return {
-    title: c.preview.title,
+    title,
     subtitle: c.preview.subtitle,
     issuer: formatIssuerLabel(c.issuerDid, c.issuerName),
     added: formatReceivedDate(c.receivedAt),
-    accent: credentialAccent(c.preview.title),
-    icon: credentialIconName(c.type, c.preview.title),
+    accent: credentialAccent(title),
+    icon: credentialIconName(c.type, title),
     badge: credentialTrustBadge(c),
   }
 }

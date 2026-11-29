@@ -22,6 +22,7 @@ interface Props {
   onError: (message: string) => void
   disabled?: boolean
   label?: string
+  variant?: 'default' | 'onDark'
 }
 
 export function NfcVerifierScanButton({
@@ -30,8 +31,10 @@ export function NfcVerifierScanButton({
   onError,
   disabled,
   label = 'Tap an NFC reader',
+  variant = 'default',
 }: Props) {
   const t = useWalletTheme()
+  const onDark = variant === 'onDark'
   const [nfcStatus, setNfcStatus] = useState<NfcStatus>('unsupported')
   const [reading, setReading] = useState(false)
 
@@ -49,10 +52,21 @@ export function NfcVerifierScanButton({
 
   if (nfcStatus === 'disabled') {
     return (
-      <View style={[s.disabledCard, { backgroundColor: t.surfaceElevated, borderColor: t.border }]}>
-        <Ionicons name="radio-outline" size={18} color={t.textMuted} />
-        <Text style={[s.disabledText, { color: t.textMuted }]}>NFC is turned off on this phone.</Text>
+      <View
+        style={[
+          s.disabledCard,
+          onDark
+            ? { backgroundColor: 'rgba(255,255,255,0.08)', borderColor: 'rgba(255,255,255,0.2)' }
+            : { backgroundColor: t.surfaceElevated, borderColor: t.border },
+        ]}
+      >
+        <Ionicons name="radio-outline" size={18} color={onDark ? '#CBD5E1' : t.textMuted} />
+        <Text style={[s.disabledText, { color: onDark ? '#E2E8F0' : t.textMuted }]}>
+          NFC is turned off on this phone.
+        </Text>
         <TouchableOpacity
+          style={s.settingsBtn}
+          hitSlop={6}
           onPress={async () => {
             await openNfcSettings()
             const next = await getNfcStatus()
@@ -61,7 +75,7 @@ export function NfcVerifierScanButton({
           accessibilityRole="button"
           accessibilityLabel="Turn on NFC in device settings"
         >
-          <Text style={[s.settingsLink, { color: t.primary }]}>Turn on NFC</Text>
+          <Text style={[s.settingsLink, { color: onDark ? '#93C5FD' : t.primary }]}>Turn on NFC</Text>
         </TouchableOpacity>
       </View>
     )
@@ -103,7 +117,9 @@ export function NfcVerifierScanButton({
       <TouchableOpacity
         style={[
           s.btn,
-          { borderColor: t.primary, backgroundColor: t.surface },
+          onDark
+            ? { borderColor: 'rgba(255,255,255,0.32)', backgroundColor: 'rgba(255,255,255,0.14)' }
+            : { borderColor: t.primary, backgroundColor: t.surface },
           (reading || disabled) && s.disabled,
         ]}
         onPress={onPress}
@@ -112,11 +128,11 @@ export function NfcVerifierScanButton({
         accessibilityLabel={label}
       >
         {reading ? (
-          <ActivityIndicator color={t.primary} />
+          <ActivityIndicator color={onDark ? '#FFFFFF' : t.primary} />
         ) : (
           <>
-            <Ionicons name="radio-outline" size={18} color={t.primary} />
-            <Text style={[s.btnText, { color: t.primary }]}>{label}</Text>
+            <Ionicons name="radio-outline" size={18} color={onDark ? '#FFFFFF' : t.primary} />
+            <Text style={[s.btnText, { color: onDark ? '#FFFFFF' : t.primary }]}>{label}</Text>
           </>
         )}
       </TouchableOpacity>
@@ -151,5 +167,6 @@ const s = StyleSheet.create({
     width: '100%',
   },
   disabledText: { flex: 1, fontSize: 13 },
+  settingsBtn: { minHeight: 40, justifyContent: 'center', paddingHorizontal: 4 },
   settingsLink: { fontSize: 13, fontWeight: '700' },
 })

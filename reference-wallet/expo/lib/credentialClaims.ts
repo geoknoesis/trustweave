@@ -14,9 +14,100 @@ import type { StoredCredential } from './storage'
 
 export function humanClaimName(name: string): string {
   return name
-    .replace(/([a-z])([A-Z])/g, '$1 $2')
-    .replace(/_/g, ' ')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
     .replace(/\b\w/g, (c) => c.toUpperCase())
+}
+
+/**
+ * Humanize a PascalCase / snake_case credential type identifier (e.g.
+ * `EmploymentCredential` -> `Employment Credential`, `FAAAirspaceAuthorization`
+ * -> `FAA Airspace Authorization`), while leaving already-spaced display titles intact.
+ */
+export function humanizeCredentialTitle(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return 'Credential'
+  // If the string already contains spaces and isn't snake/kebab case, preserve it as-is.
+  if (trimmed.includes(' ') && !trimmed.includes('_')) return trimmed
+  return trimmed
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/(^|\s)([a-z])/g, (m, sp: string, ch: string) => `${sp}${ch.toUpperCase()}`)
+}
+
+/**
+ * Extract a helpful cardholder/subject subtitle from credential claims across
+ * common schemas (`name`, `fullName`, `employeeName`, `recipientName`,
+ * `studentName`, `holderName`, `givenName` + `familyName`, `degree`, `title`).
+ */
+export function extractSubjectSubtitle(
+  claims: Record<string, unknown> | undefined,
+  fallback?: string,
+): string | undefined {
+  if (claims) {
+    const directKeys = [
+      'name',
+      'fullName',
+      'employeeName',
+      'recipientName',
+      'studentName',
+      'holderName',
+    ] as const
+    for (const key of directKeys) {
+      const val = claims[key]
+      if (typeof val === 'string' && val.trim()) return val.trim()
+    }
+    const given = typeof claims.givenName === 'string' ? claims.givenName.trim() : ''
+    const family = typeof claims.familyName === 'string' ? claims.familyName.trim() : ''
+    if (given || family) {
+      return [given, family].filter(Boolean).join(' ')
+    }
+    for (const key of ['degree', 'title'] as const) {
+      const val = claims[key]
+      if (typeof val === 'string' && val.trim()) return val.trim()
+    }
+  }
+  return fallback?.trim() || undefined
+}
+
+const ISO_DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/
+const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/
+
+/** Format primitive claim values cleanly for humans (`Yes`/`No` for booleans, formatted dates for ISO strings). */
+export function formatClaimValue(value: string | number | boolean): string {
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No'
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (ISO_DATE_ONLY.test(trimmed)) {
+      const [y, m, d] = trimmed.split('-').map(Number)
+      const dt = new Date(Date.UTC(y, m - 1, d))
+      if (!Number.isNaN(dt.getTime())) {
+        return dt.toLocaleDateString(undefined, {
+          day: 'numeric',
+          month: 'short',
+          year: 'numeric',
+          timeZone: 'UTC',
+        })
+      }
+    } else if (ISO_TIMESTAMP.test(trimmed)) {
+      const ms = Date.parse(trimmed)
+      if (Number.isFinite(ms)) {
+        return new Date(ms).toLocaleDateString(undefined, {
+          day: 'numeric',
+          month: 'short',
+          year: 'numeric',
+        })
+      }
+    }
+    return value
+  }
+  return String(value)
 }
 
 export interface ClaimRow {
@@ -58,7 +149,7 @@ function flatten(rawName: string, value: unknown, depth: number, shareable: bool
   const label = humanClaimName(rawName)
 
   if (isPrimitive(value)) {
-    const text = String(value)
+    const text = formatClaimValue(value)
     if (text === '') return
     out.push({ key: keyPath, label, value: text, depth, shareable })
     return
@@ -67,7 +158,7 @@ function flatten(rawName: string, value: unknown, depth: number, shareable: bool
   if (Array.isArray(value)) {
     if (value.length === 0) return
     if (value.every(isPrimitive)) {
-      out.push({ key: keyPath, label, value: value.map(String).join(', '), depth, shareable })
+      out.push({ key: keyPath, label, value: value.map(formatClaimValue).join(', '), depth, shareable })
       return
     }
     out.push({ key: keyPath, label, value: null, depth, shareable })

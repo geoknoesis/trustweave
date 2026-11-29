@@ -24,12 +24,22 @@ export function resolveIssuerUrl(offerUrl: string, fallbackBaseUrl?: string): st
   return trimmed
 }
 
-export function networkErrorHint(issuerUrl: string, fallbackBaseUrl?: string): string {
+export function networkErrorHint(
+  issuerUrl: string,
+  fallbackBaseUrl?: string,
+  developerMode = false,
+): string {
+  let hostLabel = issuerUrl
+  try {
+    hostLabel = new URL(issuerUrl).host || issuerUrl
+  } catch {
+    hostLabel = issuerUrl
+  }
   return (
-    `Could not connect to ${issuerUrl}. ` +
-    'Check your Wi‑Fi or internet connection and try again.' +
-    (fallbackBaseUrl
-      ? ` If you are testing locally, make sure your phone and server are on the same network (${fallbackBaseUrl}).`
+    `Could not connect to ${hostLabel}. ` +
+    'Check your Wi‑Fi or mobile data connection and try again.' +
+    (developerMode && fallbackBaseUrl?.trim()
+      ? ` If you are testing locally, make sure your phone and server are on the same network (${fallbackBaseUrl.trim()}).`
       : '')
   )
 }

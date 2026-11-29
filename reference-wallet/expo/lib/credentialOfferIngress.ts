@@ -1,6 +1,11 @@
 import { b64uDecodeString } from './crypto'
+import { extractSubjectSubtitle, humanizeCredentialTitle } from './credentialClaims'
 import { buildCredentialClaimUrl, parseCredentialOfferQr, type CredentialOfferQrPayload } from './credentialOfferQr'
-import { parseOid4VciCredentialOffer } from './oid4vciOffer'
+import {
+  parseOid4VciCredentialOffer,
+  parseOid4VciOfferObject,
+  parseOid4VciOfferReference,
+} from './oid4vciOffer'
 import { networkErrorHint, resolveIssuerUrl } from './resolveIssuerUrl'
 import { decodeSdJwtVc } from './sdjwt'
 
@@ -12,6 +17,8 @@ export interface WalletClaimResponse {
   format: CredentialFormat
   credential: string
   issuer: string
+  issuerName?: string
+  issuerOrigin?: string
   subjectDid?: string
   type?: string[]
   selectivelyDisclosable?: string[]
@@ -27,12 +34,67 @@ export type IncomingCredentialOffer =
       credentialConfigurationIds: string[]
     }
   | {
+      protocol: 'oid4vci-offer-uri'
+      offerUri: string
+    }
+  | {
       protocol: 'hosted-claim'
       baseUrl: string
       offerCode: string
     }
+  | {
+      protocol: 'direct-credential'
+      rawCredential: string
+    }
 
 const PRE_AUTHORIZED_CODE_GRANT = 'urn:ietf:params:oauth:grant-type:pre-authorized_code'
+
+function extractOriginHost(urlOrDid: string | undefined): string | undefined {
+  if (!urlOrDid) return undefined
+  const trimmed = urlOrDid.trim()
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    try {
+      return new URL(trimmed).host || undefined
+    } catch {
+      return undefined
+    }
+  }
+  if (trimmed.startsWith('did:web:')) {
+    const rawHost = trimmed.slice('did:web:'.length).split(':')[0] ?? ''
+    if (!rawHost) return undefined
+    try {
+      return decodeURIComponent(rawHost)
+    } catch {
+      return rawHost
+    }
+  }
+  return undefined
+}
+
+/** Return the remote URL targeted by an incoming offer (if any). */
+export function offerTargetUrl(parsed: IncomingCredentialOffer): string | undefined {
+  switch (parsed.protocol) {
+    case 'trustweave-direct':
+      return parsed.offer.issuerUrl
+    case 'oid4vci-pre-authorized':
+      return parsed.issuerBase
+    case 'oid4vci-offer-uri':
+      return parsed.offerUri
+    case 'hosted-claim':
+      return parsed.baseUrl
+    case 'direct-credential':
+      return undefined
+  }
+}
+
+/** True when redeeming the offer typically consumes a single-use server code. */
+export function isOneTimeCredentialOffer(parsed: IncomingCredentialOffer): boolean {
+  return (
+    parsed.protocol === 'oid4vci-pre-authorized' ||
+    parsed.protocol === 'oid4vci-offer-uri' ||
+    parsed.protocol === 'hosted-claim'
+  )
+}
 
 /** Parse a TrustWeave SaaS hosted claim URL (`https://<host>/claim/<offerCode>`). */
 export function parseHostedClaimUrl(raw: string): { baseUrl: string; offerCode: string } | null {
@@ -53,6 +115,67 @@ export function parseHostedClaimUrl(raw: string): { baseUrl: string; offerCode: 
   }
 }
 
+/**
+ * Detect a raw VC-LD JSON, VC-JWT, or SD-JWT VC payload directly embedded in a QR code
+ * (such as TrustWeave SaaS `CredentialQrCode`), so it routes through fail-closed import.
+ */
+export function parseDirectCredentialPayload(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const obj = JSON.parse(trimmed) as Record<string, unknown>
+      if (
+        obj &&
+        typeof obj === 'object' &&
+        !Array.isArray(obj) &&
+        obj.type !== 'trustweave-holder' &&
+        obj.type !== 'trustweave-credential-offer' &&
+        obj.type !== 'trustweave-presentation-request' &&
+        !obj.credential_issuer &&
+        !obj.grants &&
+        obj.credentialSubject &&
+        typeof obj.credentialSubject === 'object' &&
+        !Array.isArray(obj.credentialSubject) &&
+        (typeof obj.issuer === 'string' ||
+          (obj.issuer && typeof obj.issuer === 'object' && typeof (obj.issuer as { id?: unknown }).id === 'string')) &&
+        (Array.isArray(obj.type) || typeof obj.type === 'string')
+      ) {
+        return trimmed
+      }
+    } catch {
+      return null
+    }
+    return null
+  }
+
+  // Compact JWS / SD-JWT VC
+  const jwtPart = trimmed.includes('~') ? trimmed.split('~')[0] : trimmed
+  const parts = jwtPart.split('.')
+  if (parts.length === 3 && parts.every((p) => /^[A-Za-z0-9_-]+$/.test(p))) {
+    try {
+      const payload = JSON.parse(b64uDecodeString(parts[1])) as Record<string, unknown>
+      if (typeof payload.iss !== 'string' || !payload.iss) return null
+      if (trimmed.includes('~') && typeof payload.vct === 'string' && payload.vct) {
+        return trimmed
+      }
+      if (
+        !trimmed.includes('~') &&
+        payload.vc &&
+        typeof payload.vc === 'object' &&
+        !Array.isArray(payload.vc)
+      ) {
+        return trimmed
+      }
+    } catch {
+      return null
+    }
+  }
+
+  return null
+}
+
 /** Parse any supported credential-offer QR (issuer URL comes from the QR, not hardcoded). */
 export function parseIncomingCredentialQr(raw: string): IncomingCredentialOffer | null {
   const trustweave = parseCredentialOfferQr(raw)
@@ -68,12 +191,28 @@ export function parseIncomingCredentialQr(raw: string): IncomingCredentialOffer 
     }
   }
 
+  const oid4vciRef = parseOid4VciOfferReference(raw)
+  if (oid4vciRef) {
+    return {
+      protocol: 'oid4vci-offer-uri',
+      offerUri: oid4vciRef.offerUri,
+    }
+  }
+
   const hosted = parseHostedClaimUrl(raw)
   if (hosted) {
     return {
       protocol: 'hosted-claim',
       baseUrl: hosted.baseUrl,
       offerCode: hosted.offerCode,
+    }
+  }
+
+  const directCred = parseDirectCredentialPayload(raw)
+  if (directCred) {
+    return {
+      protocol: 'direct-credential',
+      rawCredential: directCred,
     }
   }
 
@@ -92,7 +231,17 @@ async function claimTrustWeaveDirect(
     const body = (await res.json().catch(() => ({}))) as { error?: string }
     throw new Error(body.error ?? `Issuer HTTP ${res.status}`)
   }
-  return (await res.json()) as WalletClaimResponse
+  const body = (await res.json()) as WalletClaimResponse
+  return {
+    ...body,
+    issuerOrigin: body.issuerOrigin ?? extractOriginHost(issuerUrl),
+    preview: body.preview
+      ? {
+          title: humanizeCredentialTitle(body.preview.title),
+          subtitle: body.preview.subtitle,
+        }
+      : undefined,
+  }
 }
 
 function splitOriginAndPath(issuerUrl: string): { origin: string; issuerPath: string } {
@@ -101,6 +250,40 @@ function splitOriginAndPath(issuerUrl: string): { origin: string; issuerPath: st
   const trimmedPath = u.pathname.replace(/\/+$/, '')
   const issuerPath = trimmedPath && trimmedPath !== '/' ? trimmedPath : ''
   return { origin, issuerPath }
+}
+
+interface DiscoveredIssuerMetadata {
+  credentialEndpoint: string
+  issuerName?: string
+}
+
+async function discoverIssuerMetadata(
+  metadataUrl: string,
+  defaultCredentialEndpoint: string,
+  fallbackBaseUrl?: string,
+): Promise<DiscoveredIssuerMetadata> {
+  try {
+    const res = await fetch(metadataUrl, { headers: { accept: 'application/json' } })
+    if (!res.ok) return { credentialEndpoint: defaultCredentialEndpoint }
+    const data = (await res.json().catch(() => null)) as Record<string, unknown> | null
+    const rawEndpoint = data?.credential_endpoint
+    const credentialEndpoint =
+      typeof rawEndpoint === 'string' && rawEndpoint.trim()
+        ? resolveIssuerUrl(rawEndpoint.trim(), fallbackBaseUrl)
+        : defaultCredentialEndpoint
+    let issuerName: string | undefined
+    if (Array.isArray(data?.display)) {
+      const first = data.display.find(
+        (entry): entry is { name?: unknown } => Boolean(entry && typeof entry === 'object'),
+      )
+      if (typeof first?.name === 'string' && first.name.trim()) {
+        issuerName = first.name.trim()
+      }
+    }
+    return { credentialEndpoint, issuerName }
+  } catch {
+    return { credentialEndpoint: defaultCredentialEndpoint }
+  }
 }
 
 async function discoverEndpoint(
@@ -125,6 +308,7 @@ async function discoverEndpoint(
 
 interface ClaimPreviewFallback {
   issuerName?: string
+  issuerOrigin?: string
   credentialTypeName?: string
 }
 
@@ -134,6 +318,8 @@ function parseOid4VciCredentialResponse(
   resolvedIssuer: string,
   fallback?: ClaimPreviewFallback,
 ): WalletClaimResponse {
+  const originHost = fallback?.issuerOrigin ?? extractOriginHost(resolvedIssuer)
+
   if (typeof rawCredential === 'string') {
     const trimmed = rawCredential.trim()
     if (trimmed.startsWith('{')) {
@@ -151,20 +337,21 @@ function parseOid4VciCredentialResponse(
       const subjectDid = String(decoded.issuerPayload.sub ?? holderDid)
       const vct = String(decoded.issuerPayload.vct ?? fallback?.credentialTypeName ?? 'Credential')
       const disclosures = decoded.disclosures
-      const subtitleVal = disclosures.find((d) => ['name', 'fullName', 'degree', 'title'].includes(d.name))?.value
-      const subtitle =
-        typeof subtitleVal === 'string' && subtitleVal.trim()
-          ? subtitleVal
-          : fallback?.issuerName
+      const claimMap: Record<string, unknown> = {}
+      for (const d of disclosures) claimMap[d.name] = d.value
+      const subtitle = extractSubjectSubtitle(claimMap, fallback?.issuerName)
+      const title = humanizeCredentialTitle(fallback?.credentialTypeName ?? vct)
       return {
         format: 'vc+sd-jwt',
         credential: trimmed,
         issuer,
+        issuerName: fallback?.issuerName,
+        issuerOrigin: originHost ?? extractOriginHost(issuer),
         subjectDid,
         type: [vct],
         selectivelyDisclosable: disclosures.map((d) => d.name),
         preview: {
-          title: fallback?.credentialTypeName ?? vct,
+          title,
           subtitle,
         },
       }
@@ -180,6 +367,10 @@ function parseOid4VciCredentialResponse(
       }
       const vc = payload.vc as Record<string, unknown> | undefined
       const vcIssuer = vc?.issuer
+      const vcIssuerName =
+        vcIssuer && typeof vcIssuer === 'object' && typeof (vcIssuer as { name?: unknown }).name === 'string'
+          ? String((vcIssuer as { name: string }).name).trim() || undefined
+          : undefined
       const issuer =
         typeof payload.iss === 'string'
           ? payload.iss
@@ -188,22 +379,23 @@ function parseOid4VciCredentialResponse(
             : vcIssuer && typeof vcIssuer === 'object' && typeof (vcIssuer as { id?: unknown }).id === 'string'
               ? String((vcIssuer as { id: string }).id)
               : resolvedIssuer
+      const issuerName = vcIssuerName ?? fallback?.issuerName
       const subjectDid = typeof payload.sub === 'string' ? payload.sub : holderDid
       const t = vc?.type
       const types = Array.isArray(t) ? t.map(String) : typeof t === 'string' ? [t] : ['VerifiableCredential']
       const subject = (vc?.credentialSubject ?? {}) as Record<string, unknown>
-      const title =
+      const rawTitle =
         fallback?.credentialTypeName ??
         types.find((x) => x !== 'VerifiableCredential') ??
         'Credential'
-      const subtitle =
-        String(subject.name ?? subject.fullName ?? subject.degree ?? subject.title ?? '') ||
-        fallback?.issuerName ||
-        undefined
+      const title = humanizeCredentialTitle(rawTitle)
+      const subtitle = extractSubjectSubtitle(subject, issuerName)
       return {
         format: 'vc+jwt',
         credential: trimmed,
         issuer,
+        issuerName,
+        issuerOrigin: originHost ?? extractOriginHost(issuer),
         subjectDid,
         type: types,
         selectivelyDisclosable: [],
@@ -236,6 +428,12 @@ function buildVcLdClaimResponse(
       : rawIssuer && typeof rawIssuer === 'object' && typeof (rawIssuer as { id?: unknown }).id === 'string'
         ? String((rawIssuer as { id: string }).id)
         : resolvedIssuer
+  const vcIssuerName =
+    rawIssuer && typeof rawIssuer === 'object' && typeof (rawIssuer as { name?: unknown }).name === 'string'
+      ? String((rawIssuer as { name: string }).name).trim() || undefined
+      : undefined
+  const issuerName = vcIssuerName ?? fallback?.issuerName
+  const issuerOrigin = fallback?.issuerOrigin ?? extractOriginHost(resolvedIssuer) ?? extractOriginHost(issuer)
   const t = obj.type
   const types = Array.isArray(t)
     ? t.map(String)
@@ -247,18 +445,18 @@ function buildVcLdClaimResponse(
       ? (obj.credentialSubject as Record<string, unknown>)
       : undefined
   const subjectDid = typeof subject?.id === 'string' && subject.id.trim() ? subject.id : holderDid
-  const title =
+  const rawTitle =
     fallback?.credentialTypeName ??
     types.find((x) => x !== 'VerifiableCredential') ??
     'Credential'
-  const subtitle =
-    String(subject?.name ?? subject?.fullName ?? subject?.degree ?? subject?.title ?? '') ||
-    fallback?.issuerName ||
-    undefined
+  const title = humanizeCredentialTitle(rawTitle)
+  const subtitle = extractSubjectSubtitle(subject, issuerName)
   return {
     format: 'vc-ld',
     credential: serialized,
     issuer,
+    issuerName,
+    issuerOrigin,
     subjectDid,
     type: types,
     selectivelyDisclosable: [],
@@ -280,10 +478,9 @@ async function claimOid4VciPreAuthorized(
   const resolvedIssuer = resolveIssuerUrl(offer.issuerBase, fallbackBaseUrl)
   const { origin, issuerPath } = splitOriginAndPath(resolvedIssuer)
 
-  const [credentialEndpoint, tokenEndpoint] = await Promise.all([
-    discoverEndpoint(
+  const [issuerMeta, tokenEndpoint] = await Promise.all([
+    discoverIssuerMetadata(
       `${origin}/.well-known/openid-credential-issuer${issuerPath}`,
-      'credential_endpoint',
       `${origin}/credential`,
       fallbackBaseUrl,
     ),
@@ -334,7 +531,7 @@ async function claimOid4VciPreAuthorized(
     credRequestBody.credential_configuration_id = firstConfigId
   }
 
-  const credRes = await fetch(credentialEndpoint, {
+  const credRes = await fetch(issuerMeta.credentialEndpoint, {
     method: 'POST',
     headers: {
       authorization: `Bearer ${tokenBody.access_token}`,
@@ -356,7 +553,50 @@ async function claimOid4VciPreAuthorized(
     )
   }
 
-  return parseOid4VciCredentialResponse(credBody.credential, holderDid, resolvedIssuer, previewFallback)
+  return parseOid4VciCredentialResponse(credBody.credential, holderDid, resolvedIssuer, {
+    issuerName: previewFallback?.issuerName ?? issuerMeta.issuerName,
+    issuerOrigin: previewFallback?.issuerOrigin ?? extractOriginHost(resolvedIssuer),
+    credentialTypeName: previewFallback?.credentialTypeName,
+  })
+}
+
+async function claimOid4VciOfferUri(
+  offer: Extract<IncomingCredentialOffer, { protocol: 'oid4vci-offer-uri' }>,
+  holderDid: string,
+  fallbackBaseUrl?: string,
+  signProofJwt?: ProofJwtSigner,
+  previewFallback?: ClaimPreviewFallback,
+): Promise<WalletClaimResponse> {
+  const resolvedOfferUri = resolveIssuerUrl(offer.offerUri, fallbackBaseUrl)
+  const res = await fetch(resolvedOfferUri, { headers: { accept: 'application/json' } })
+  const data = (await res.json().catch(() => null)) as Record<string, unknown> | null
+  if (!res.ok) {
+    const errMsg =
+      (typeof data?.error_description === 'string' && data.error_description) ||
+      (typeof data?.error === 'string' && data.error) ||
+      `Offer fetch failed (HTTP ${res.status})`
+    throw new Error(errMsg)
+  }
+  const parsed = parseOid4VciOfferObject(data)
+  if (!parsed) {
+    throw new Error('Could not read a valid OpenID4VCI credential offer from the offer link.')
+  }
+  return claimOid4VciPreAuthorized(
+    {
+      protocol: 'oid4vci-pre-authorized',
+      issuerBase: parsed.issuerBase,
+      preAuthorizedCode: parsed.preAuthorizedCode,
+      credentialConfigurationIds: parsed.credentialConfigurationIds,
+    },
+    holderDid,
+    fallbackBaseUrl,
+    signProofJwt,
+    {
+      issuerName: previewFallback?.issuerName,
+      issuerOrigin: previewFallback?.issuerOrigin ?? extractOriginHost(parsed.issuerBase) ?? extractOriginHost(resolvedOfferUri),
+      credentialTypeName: previewFallback?.credentialTypeName,
+    },
+  )
 }
 
 async function claimHostedOffer(
@@ -385,25 +625,37 @@ async function claimHostedOffer(
   if (data.alreadyClaimed) {
     throw new Error('This credential invitation has already been claimed.')
   }
-  const parsedOffer = data.offerUri ? parseOid4VciCredentialOffer(data.offerUri) : null
-  if (!parsedOffer) {
-    throw new Error(data.error ?? 'Could not read the credential offer from this invitation.')
+  const fallback: ClaimPreviewFallback = {
+    issuerName: data.issuerName,
+    issuerOrigin: extractOriginHost(resolvedBase),
+    credentialTypeName: data.credentialTypeName,
   }
-  return claimOid4VciPreAuthorized(
-    {
-      protocol: 'oid4vci-pre-authorized',
-      issuerBase: parsedOffer.issuerBase,
-      preAuthorizedCode: parsedOffer.preAuthorizedCode,
-      credentialConfigurationIds: parsedOffer.credentialConfigurationIds,
-    },
-    holderDid,
-    fallbackBaseUrl,
-    signProofJwt,
-    {
-      issuerName: data.issuerName,
-      credentialTypeName: data.credentialTypeName,
-    },
-  )
+  const parsedOffer = data.offerUri ? parseOid4VciCredentialOffer(data.offerUri) : null
+  if (parsedOffer) {
+    return claimOid4VciPreAuthorized(
+      {
+        protocol: 'oid4vci-pre-authorized',
+        issuerBase: parsedOffer.issuerBase,
+        preAuthorizedCode: parsedOffer.preAuthorizedCode,
+        credentialConfigurationIds: parsedOffer.credentialConfigurationIds,
+      },
+      holderDid,
+      fallbackBaseUrl,
+      signProofJwt,
+      fallback,
+    )
+  }
+  const parsedRef = data.offerUri ? parseOid4VciOfferReference(data.offerUri) : null
+  if (parsedRef) {
+    return claimOid4VciOfferUri(
+      { protocol: 'oid4vci-offer-uri', offerUri: parsedRef.offerUri },
+      holderDid,
+      fallbackBaseUrl,
+      signProofJwt,
+      fallback,
+    )
+  }
+  throw new Error(data.error ?? 'Could not read the credential offer from this invitation.')
 }
 
 export async function claimIncomingCredentialOffer(
@@ -411,25 +663,28 @@ export async function claimIncomingCredentialOffer(
   holderDid: string,
   fallbackBaseUrl?: string,
   signProofJwt?: ProofJwtSigner,
+  options: { developerMode?: boolean } = {},
 ): Promise<WalletClaimResponse> {
   try {
+    if (parsed.protocol === 'direct-credential') {
+      return parseOid4VciCredentialResponse(parsed.rawCredential, holderDid, '')
+    }
     if (parsed.protocol === 'trustweave-direct') {
       return await claimTrustWeaveDirect(parsed.offer, holderDid, fallbackBaseUrl)
     }
     if (parsed.protocol === 'hosted-claim') {
       return await claimHostedOffer(parsed, holderDid, fallbackBaseUrl, signProofJwt)
     }
+    if (parsed.protocol === 'oid4vci-offer-uri') {
+      return await claimOid4VciOfferUri(parsed, holderDid, fallbackBaseUrl, signProofJwt)
+    }
     return await claimOid4VciPreAuthorized(parsed, holderDid, fallbackBaseUrl, signProofJwt)
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     if (msg.includes('Network request failed') || msg.includes('Failed to fetch')) {
-      const target =
-        parsed.protocol === 'trustweave-direct'
-          ? resolveIssuerUrl(parsed.offer.issuerUrl, fallbackBaseUrl)
-          : parsed.protocol === 'hosted-claim'
-            ? resolveIssuerUrl(parsed.baseUrl, fallbackBaseUrl)
-            : resolveIssuerUrl(parsed.issuerBase, fallbackBaseUrl)
-      throw new Error(networkErrorHint(target, fallbackBaseUrl))
+      const targetRaw = offerTargetUrl(parsed) ?? ''
+      const target = targetRaw ? resolveIssuerUrl(targetRaw, fallbackBaseUrl) : ''
+      throw new Error(networkErrorHint(target || 'the issuer', fallbackBaseUrl, Boolean(options.developerMode)))
     }
     throw e
   }

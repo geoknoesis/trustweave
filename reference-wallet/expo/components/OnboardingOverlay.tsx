@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ActivityIndicator, Modal, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native'
+import { ActivityIndicator, Modal, ScrollView, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { Ionicons } from '@expo/vector-icons'
 import { getBiometricAvailability } from '@/lib/biometrics'
@@ -32,9 +32,24 @@ export function OnboardingOverlay({ visible, onComplete }: OnboardingOverlayProp
   }, [visible])
 
   return (
-    <Modal visible={visible} animationType="fade" presentationStyle="fullScreen">
+    <Modal
+      visible={visible}
+      animationType="fade"
+      presentationStyle="fullScreen"
+      onRequestClose={() => {
+        if (step === 1) {
+          setStep(0)
+        } else {
+          onComplete(true)
+        }
+      }}
+    >
       <SafeAreaView style={[s.safe, { backgroundColor: t.bg }]} edges={['top', 'bottom']}>
-        <View style={s.content}>
+        <ScrollView
+          style={s.scroll}
+          contentContainerStyle={s.content}
+          showsVerticalScrollIndicator={false}
+        >
           <View style={s.dots}>
             <View style={[s.dot, { backgroundColor: step === 0 ? t.primary : t.border }]} />
             <View style={[s.dot, { backgroundColor: step === 1 ? t.primary : t.border }]} />
@@ -104,7 +119,7 @@ export function OnboardingOverlay({ visible, onComplete }: OnboardingOverlayProp
               </Text>
             </View>
           )}
-        </View>
+        </ScrollView>
 
         <View style={s.footer}>
           {step === 0 ? (
@@ -163,7 +178,8 @@ function FeatureRow({
 
 const s = StyleSheet.create({
   safe: { flex: 1 },
-  content: { flex: 1, paddingHorizontal: 24, paddingTop: 24, justifyContent: 'center' },
+  scroll: { flex: 1 },
+  content: { flexGrow: 1, paddingHorizontal: 24, paddingTop: 24, paddingBottom: 16, justifyContent: 'center' },
   dots: { flexDirection: 'row', justifyContent: 'center', gap: 8, marginBottom: 28 },
   dot: { width: 28, height: 4, borderRadius: 2 },
   hero: { alignItems: 'center', gap: 14 },

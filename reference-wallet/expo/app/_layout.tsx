@@ -1,6 +1,6 @@
 import '../polyfills'
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, AppState, Linking, StyleSheet, Text, TouchableOpacity, View, type AppStateStatus } from 'react-native'
 import { Stack, useRouter } from 'expo-router'
 import { StatusBar } from 'expo-status-bar'
@@ -17,35 +17,42 @@ function WalletShell() {
   const t = useWalletTheme()
   const router = useRouter()
   const lastHandledRef = useRef<{ url: string; at: number } | null>(null)
-  const wasBackgroundedRef = useRef(false)
+  const isLockedRef = useRef(false)
+  const autoUnlockTriggeredRef = useRef(false)
   const [appState, setAppState] = useState<AppStateStatus>(
     (AppState.currentState as AppStateStatus | null | undefined) ?? 'active',
   )
   const [isLocked, setIsLocked] = useState(false)
   const [lockLabel, setLockLabel] = useState('Biometrics')
 
-  // App-switcher privacy shield + native biometric resume lock when enrolled.
+  const handleUnlock = useCallback(async () => {
+    const ok = await confirmSensitiveAction('Unlock your TrustWeave wallet')
+    if (ok) {
+      isLockedRef.current = false
+      autoUnlockTriggeredRef.current = false
+      setIsLocked(false)
+    }
+  }, [])
+
+  // App-switcher privacy shield (background only, not transient 'inactive') + one-shot auto-unlock on resume.
   useEffect(() => {
     const sub = AppState.addEventListener('change', async (nextState) => {
       setAppState(nextState)
       if (nextState === 'background') {
-        wasBackgroundedRef.current = true
         const [prefs, bio] = await Promise.all([getPreferences(), getBiometricAvailability()])
         if (prefs.onboardingComplete && prefs.biometricLockEnabled && bio.nativeBiometricsAvailable) {
           setLockLabel(bio.label)
+          isLockedRef.current = true
+          autoUnlockTriggeredRef.current = false
           setIsLocked(true)
         }
-      } else if (nextState === 'active' && wasBackgroundedRef.current) {
-        wasBackgroundedRef.current = false
+      } else if (nextState === 'active' && isLockedRef.current && !autoUnlockTriggeredRef.current) {
+        autoUnlockTriggeredRef.current = true
+        void handleUnlock()
       }
     })
     return () => sub.remove()
-  }, [])
-
-  const handleUnlock = async () => {
-    const ok = await confirmSensitiveAction('Unlock your TrustWeave wallet')
-    if (ok) setIsLocked(false)
-  }
+  }, [handleUnlock])
 
   // OS deep-link handler (allows re-tapping the same link after a 1.5s debounce window).
   useEffect(() => {
@@ -63,6 +70,7 @@ function WalletShell() {
         !url.startsWith('openid-credential-offer://') &&
         !url.startsWith('openid4vp://') &&
         !url.includes('/claim/') &&
+        !url.includes('credential_offer') &&
         !url.includes('data=') &&
         !url.includes('offer=') &&
         !url.includes('request=')
@@ -85,6 +93,7 @@ function WalletShell() {
             { text: 'Cancel', style: 'cancel' },
             { text: 'Open in browser', onPress: () => void Linking.openURL(routed.url) },
           ],
+          { cancelable: true },
         )
       }
     }
@@ -119,7 +128,7 @@ function WalletShell() {
         />
       </Stack>
 
-      {appState !== 'active' || isLocked ? (
+      {appState === 'background' || isLocked ? (
         <View
           style={[s.privacyCurtain, { backgroundColor: t.bg }]}
           accessibilityLabel="TrustWeave privacy screen active"
@@ -134,7 +143,7 @@ function WalletShell() {
           {isLocked && appState === 'active' ? (
             <TouchableOpacity
               style={[s.unlockBtn, { backgroundColor: t.primary }]}
-              onPress={handleUnlock}
+              onPress={() => void handleUnlock()}
               accessibilityRole="button"
               accessibilityLabel={`Unlock with ${lockLabel}`}
             >

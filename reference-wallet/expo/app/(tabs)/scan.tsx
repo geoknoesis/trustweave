@@ -1,12 +1,13 @@
 import { useCallback, useRef, useState } from 'react'
 import {
   AccessibilityInfo,
-  Alert,
+  ActivityIndicator,
   KeyboardAvoidingView,
   Linking,
   Modal,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -19,6 +20,7 @@ import { StatusBar } from 'expo-status-bar'
 import { CameraView, useCameraPermissions } from 'expo-camera'
 import { Ionicons } from '@expo/vector-icons'
 import { NfcVerifierScanButton } from '@/components/NfcVerifierScanButton'
+import { readClipboardText } from '@/lib/clipboard'
 import { haptics } from '@/lib/haptics'
 import { monoFont, useWalletTheme } from '@/lib/credentialDisplay'
 import { classifyIncomingPayload } from '@/lib/qrRouter'
@@ -41,6 +43,7 @@ export default function ScanScreen() {
   const [paste, setPaste] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
   const [scanSuccessFlash, setScanSuccessFlash] = useState(false)
+  const [pendingPublicVerifyUrl, setPendingPublicVerifyUrl] = useState<string | null>(null)
   const scanLockRef = useRef(false)
 
   useFocusEffect(
@@ -49,6 +52,7 @@ export default function ScanScreen() {
       scanLockRef.current = false
       setScanSuccessFlash(false)
       setNotice(null)
+      setPendingPublicVerifyUrl(null)
       return () => {
         setIsFocused(false)
         setTorch(false)
@@ -79,26 +83,9 @@ export default function ScanScreen() {
       }
       if (routed.kind === 'public-verify') {
         haptics.selection()
-        Alert.alert(
-          'Web verification link',
-          'This link lets someone view verification details in a web browser. Open it now?',
-          [
-            {
-              text: 'Cancel',
-              style: 'cancel',
-              onPress: () => {
-                scanLockRef.current = false
-              },
-            },
-            {
-              text: 'Open in browser',
-              onPress: () => {
-                scanLockRef.current = false
-                void Linking.openURL(routed.url).catch(() => {})
-              },
-            },
-          ],
-        )
+        setNotice(null)
+        // Use an inline confirmation card (never colliding with iOS Modal/Alert or locking Android camera on dismiss).
+        setPendingPublicVerifyUrl(routed.url)
         return true
       }
       const msg =
@@ -114,7 +101,7 @@ export default function ScanScreen() {
   )
 
   const onBarcodeScanned = ({ data }: { data: string }) => {
-    if (scanLockRef.current || manualOpen) return
+    if (scanLockRef.current || manualOpen || pendingPublicVerifyUrl) return
     scanLockRef.current = true
     const accepted = handlePayload(data)
     if (!accepted) {
@@ -124,6 +111,19 @@ export default function ScanScreen() {
       }, 1600)
     }
   }
+
+  const handlePasteFromClipboard = async () => {
+    const clip = await readClipboardText()
+    if (clip) {
+      haptics.selection()
+      setPaste(clip)
+      if (notice) setNotice(null)
+    } else {
+      setNotice('Clipboard is empty or unavailable. Long-press the text box to paste.')
+    }
+  }
+
+  const permanentlyDenied = Boolean(permission && !permission.granted && !permission.canAskAgain)
 
   return (
     <SafeAreaView style={s.root} edges={['top']}>
@@ -163,21 +163,31 @@ export default function ScanScreen() {
       </View>
 
       <View style={s.stage}>
-        {!permission?.granted ? (
+        {permission === null ? (
+          <View style={s.permLoading}>
+            <ActivityIndicator color="#FFFFFF" />
+          </View>
+        ) : !permission.granted ? (
           <View style={[s.permCard, { backgroundColor: t.surface, borderColor: t.border }]}>
             <View style={[s.permIcon, { backgroundColor: t.infoBg }]}>
               <Ionicons name="camera-outline" size={38} color={t.primary} />
             </View>
-            <Text style={[s.permTitle, { color: t.text }]}>Allow camera to scan</Text>
+            <Text style={[s.permTitle, { color: t.text }]}>
+              {permanentlyDenied ? 'Camera access is turned off in Settings' : 'Allow camera to scan'}
+            </Text>
             <Text style={[s.permBody, { color: t.textMuted }]}>
-              Point your camera at any issuer offer or verification QR code — the wallet routes it automatically.
+              {permanentlyDenied
+                ? 'Enable camera permission for TrustWeave in your device settings to scan QR codes, or enter a link manually below.'
+                : 'Point your camera at any issuer offer or verification QR code — the wallet routes it automatically.'}
             </Text>
             <TouchableOpacity
               style={[s.primaryBtn, { backgroundColor: t.primary, width: '100%' }]}
-              onPress={requestPermission}
+              onPress={permanentlyDenied ? () => void Linking.openSettings() : requestPermission}
               accessibilityRole="button"
             >
-              <Text style={[s.primaryBtnText, { color: t.onPrimary }]}>Allow camera</Text>
+              <Text style={[s.primaryBtnText, { color: t.onPrimary }]}>
+                {permanentlyDenied ? 'Open Settings' : 'Allow camera'}
+              </Text>
             </TouchableOpacity>
           </View>
         ) : (
@@ -207,6 +217,42 @@ export default function ScanScreen() {
       </View>
 
       <View style={s.bottomDock}>
+        {pendingPublicVerifyUrl ? (
+          <View style={[s.confirmSheet, { backgroundColor: t.surface, borderColor: t.border }]}>
+            <View style={s.confirmHead}>
+              <Ionicons name="open-outline" size={20} color={t.primary} />
+              <Text style={[s.confirmTitle, { color: t.text }]}>Web verification link</Text>
+            </View>
+            <Text style={[s.confirmBody, { color: t.textMuted }]}>
+              This link opens verification details in your web browser. Open it now?
+            </Text>
+            <View style={s.confirmActions}>
+              <TouchableOpacity
+                style={[s.confirmCancelBtn, { borderColor: t.border }]}
+                onPress={() => {
+                  setPendingPublicVerifyUrl(null)
+                  scanLockRef.current = false
+                }}
+                accessibilityRole="button"
+              >
+                <Text style={[s.confirmCancelText, { color: t.text }]}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[s.confirmOpenBtn, { backgroundColor: t.primary }]}
+                onPress={() => {
+                  const target = pendingPublicVerifyUrl
+                  setPendingPublicVerifyUrl(null)
+                  scanLockRef.current = false
+                  void Linking.openURL(target).catch(() => {})
+                }}
+                accessibilityRole="button"
+              >
+                <Text style={[s.confirmOpenText, { color: t.onPrimary }]}>Open in browser</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        ) : null}
+
         {notice ? (
           <View style={s.errorBanner} accessibilityLiveRegion="polite">
             <Ionicons name="alert-circle-outline" size={18} color="#FCA5A5" />
@@ -215,6 +261,7 @@ export default function ScanScreen() {
         ) : null}
 
         <NfcVerifierScanButton
+          variant="onDark"
           label="Tap an NFC reader"
           onRawPayload={(raw) => {
             handlePayload(raw)
@@ -238,51 +285,75 @@ export default function ScanScreen() {
         </TouchableOpacity>
       </View>
 
-      <Modal visible={manualOpen} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setManualOpen(false)}>
+      <Modal
+        visible={manualOpen}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setManualOpen(false)}
+      >
         <SafeAreaView style={[s.modalSafe, { backgroundColor: t.bg }]} edges={['top', 'bottom']}>
           <KeyboardAvoidingView
-            style={s.modalBody}
-            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            style={s.modalSafe}
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           >
-            <View style={s.modalHead}>
-              <Text style={[s.modalTitle, { color: t.text }]}>Enter link or code</Text>
-              <Pressable onPress={() => setManualOpen(false)} hitSlop={12} accessibilityRole="button">
-                <Text style={[s.closeText, { color: t.primary }]}>Close</Text>
-              </Pressable>
-            </View>
-            <Text style={[s.modalSub, { color: t.textMuted }]}>
-              Paste a credential offer link, OpenID4VCI URI, or verification request.
-            </Text>
-            <TextInput
-              style={[s.input, { backgroundColor: t.surface, borderColor: t.border, color: t.text }]}
-              value={paste}
-              onChangeText={(txt) => {
-                setPaste(txt)
-                if (notice) setNotice(null)
-              }}
-              placeholder="https://… or openid-credential-offer://…"
-              placeholderTextColor={t.textMuted}
-              multiline
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
-            {notice ? (
-              <Text style={[s.modalError, { color: t.danger }]}>{notice}</Text>
-            ) : null}
-            <TouchableOpacity
-              style={[s.primaryBtn, { backgroundColor: t.primary }, !paste.trim() && s.disabled]}
-              disabled={!paste.trim()}
-              onPress={() => {
-                const ok = handlePayload(paste)
-                if (ok) {
-                  setPaste('')
-                  setManualOpen(false)
-                }
-              }}
-              accessibilityRole="button"
+            <ScrollView
+              contentContainerStyle={s.modalBody}
+              keyboardShouldPersistTaps="handled"
             >
-              <Text style={[s.primaryBtnText, { color: t.onPrimary }]}>Continue</Text>
-            </TouchableOpacity>
+              <View style={s.modalHead}>
+                <Text style={[s.modalTitle, { color: t.text }]}>Enter link or code</Text>
+                <Pressable
+                  onPress={() => setManualOpen(false)}
+                  hitSlop={12}
+                  style={s.modalCloseBtn}
+                  accessibilityRole="button"
+                >
+                  <Text style={[s.closeText, { color: t.primary }]}>Close</Text>
+                </Pressable>
+              </View>
+              <Text style={[s.modalSub, { color: t.textMuted }]}>
+                Paste a credential offer link, OpenID4VCI URI, or verification request.
+              </Text>
+              <TouchableOpacity
+                style={[s.pasteBtn, { borderColor: t.border, backgroundColor: t.surface }]}
+                onPress={() => void handlePasteFromClipboard()}
+                accessibilityRole="button"
+                accessibilityLabel="Paste from clipboard"
+              >
+                <Ionicons name="clipboard-outline" size={16} color={t.primary} />
+                <Text style={[s.pasteBtnText, { color: t.primary }]}>Paste from clipboard</Text>
+              </TouchableOpacity>
+              <TextInput
+                style={[s.input, { backgroundColor: t.surface, borderColor: t.border, color: t.text }]}
+                value={paste}
+                onChangeText={(txt) => {
+                  setPaste(txt)
+                  if (notice) setNotice(null)
+                }}
+                placeholder="https://… or openid-credential-offer://…"
+                placeholderTextColor={t.textMuted}
+                multiline
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+              {notice ? (
+                <Text style={[s.modalError, { color: t.danger }]}>{notice}</Text>
+              ) : null}
+              <TouchableOpacity
+                style={[s.primaryBtn, { backgroundColor: t.primary }, !paste.trim() && s.disabled]}
+                disabled={!paste.trim()}
+                onPress={() => {
+                  const ok = handlePayload(paste)
+                  if (ok) {
+                    setPaste('')
+                    setManualOpen(false)
+                  }
+                }}
+                accessibilityRole="button"
+              >
+                <Text style={[s.primaryBtnText, { color: t.onPrimary }]}>Continue</Text>
+              </TouchableOpacity>
+            </ScrollView>
           </KeyboardAvoidingView>
         </SafeAreaView>
       </Modal>
@@ -307,6 +378,7 @@ const s = StyleSheet.create({
   topActions: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   iconBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 22 },
   stage: { flex: 1, paddingHorizontal: 12, justifyContent: 'center' },
+  permLoading: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   cameraWrap: { flex: 1, borderRadius: 22, overflow: 'hidden' },
   overlay: {
     position: 'absolute',
@@ -346,9 +418,36 @@ const s = StyleSheet.create({
     borderWidth: 1,
   },
   permIcon: { width: 72, height: 72, borderRadius: 36, alignItems: 'center', justifyContent: 'center' },
-  permTitle: { fontSize: 19, fontWeight: '700' },
+  permTitle: { fontSize: 19, fontWeight: '700', textAlign: 'center' },
   permBody: { fontSize: 14, textAlign: 'center', lineHeight: 20 },
   bottomDock: { padding: 16, gap: 10 },
+  confirmSheet: {
+    borderRadius: 14,
+    padding: 14,
+    gap: 8,
+    borderWidth: 1,
+  },
+  confirmHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  confirmTitle: { fontSize: 16, fontWeight: '700' },
+  confirmBody: { fontSize: 13, lineHeight: 19 },
+  confirmActions: { flexDirection: 'row', gap: 10, marginTop: 4 },
+  confirmCancelBtn: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 999,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  confirmCancelText: { fontSize: 14, fontWeight: '600' },
+  confirmOpenBtn: {
+    flex: 1.4,
+    minHeight: 44,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  confirmOpenText: { fontSize: 14, fontWeight: '700' },
   manualBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -371,11 +470,23 @@ const s = StyleSheet.create({
   },
   errorText: { flex: 1, color: '#FEE2E2', fontSize: 13, lineHeight: 18 },
   modalSafe: { flex: 1 },
-  modalBody: { flex: 1, padding: 20, gap: 12 },
+  modalBody: { flexGrow: 1, padding: 20, gap: 12 },
   modalHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  modalCloseBtn: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 4 },
   modalTitle: { fontSize: 20, fontWeight: '700' },
   closeText: { fontSize: 16, fontWeight: '600' },
   modalSub: { fontSize: 14, lineHeight: 20 },
+  pasteBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 6,
+    paddingHorizontal: 14,
+    minHeight: 44,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  pasteBtnText: { fontSize: 14, fontWeight: '600' },
   input: {
     borderWidth: 1,
     borderRadius: 12,

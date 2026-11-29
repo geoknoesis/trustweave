@@ -13,7 +13,7 @@ export function parsePublicVerificationUrl(raw: string): string | null {
 
 export function explainPublicVerificationUrlMisscan(): string {
   return (
-    'This is a public verification link — open it in your phone browser (or scan with the camera app). ' +
-    'The Share tab expects a verifier presentation-request QR from /verifier, not a verify link from your credential.'
+    'This is a public verification link meant for a web browser. ' +
+    'To share a credential from your wallet, scan the verification request QR shown by the requester.'
   )
 }

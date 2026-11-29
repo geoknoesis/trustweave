@@ -1,11 +1,13 @@
 import { Pressable } from 'react-native'
 import { Tabs, useRouter } from 'expo-router'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Ionicons } from '@expo/vector-icons'
 import { useWalletTheme } from '@/lib/credentialDisplay'
 
 export default function TabsLayout() {
   const t = useWalletTheme()
   const router = useRouter()
+  const insets = useSafeAreaInsets()
 
   const SettingsHeaderButton = () => (
     <Pressable
@@ -34,7 +36,8 @@ export default function TabsLayout() {
           backgroundColor: t.surface,
           borderTopColor: t.border,
           paddingTop: 4,
-          height: 62,
+          height: 58 + insets.bottom,
+          paddingBottom: Math.max(insets.bottom, 6),
         },
         tabBarLabelStyle: {
           fontSize: 11,

@@ -6,6 +6,7 @@ import { Platform, Share } from 'react-native'
 
 interface ExpoClipboardModule {
   setStringAsync?: (text: string) => Promise<boolean>
+  getStringAsync?: () => Promise<string>
 }
 
 function loadOptionalClipboard(): ExpoClipboardModule | null {
@@ -31,4 +32,26 @@ export async function copyText(text: string, shareTitle = 'Copy value'): Promise
   }
   await Share.share({ title: shareTitle, message: text })
   return 'shared'
+}
+
+/** Read text from clipboard when supported (`expo-clipboard` or web `navigator.clipboard`). Returns `null` if unavailable or empty. */
+export async function readClipboardText(): Promise<string | null> {
+  if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+    try {
+      const txt = await navigator.clipboard.readText()
+      return txt.trim() ? txt : null
+    } catch {
+      return null
+    }
+  }
+  const mod = loadOptionalClipboard()
+  if (mod?.getStringAsync) {
+    try {
+      const txt = await mod.getStringAsync()
+      return txt.trim() ? txt : null
+    } catch {
+      return null
+    }
+  }
+  return null
 }

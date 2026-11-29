@@ -15,6 +15,7 @@ function resolveVerifierUrl(verifierUrl: string, fallbackBaseUrl?: string): stri
 export async function fetchPresentationRequestFromQr(
   qr: PresentationRequestQrPayload,
   fallbackBaseUrl?: string,
+  options: { developerMode?: boolean } = {},
 ): Promise<PresentationRequestParams> {
   if (qr.presentationRequest) {
     return qr.presentationRequest
@@ -35,7 +36,7 @@ export async function fetchPresentationRequestFromQr(
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     if (msg.includes('Network request failed') || msg.includes('Failed to fetch')) {
-      throw new Error(networkErrorHint(base, fallbackBaseUrl))
+      throw new Error(networkErrorHint(base, fallbackBaseUrl, Boolean(options.developerMode)))
     }
     throw e
   }
@@ -82,6 +83,7 @@ export async function submitPresentationToVerifier(
   expectedNonce: string,
   fallbackBaseUrl?: string,
   requestParams?: PresentationRequestParams,
+  options: { developerMode?: boolean } = {},
 ): Promise<VerificationResponse> {
   const base = resolveVerifierUrl(qr.verifierUrl, fallbackBaseUrl)
   const directPost = isDirectPostSubmission(qr, requestParams)
@@ -149,7 +151,7 @@ export async function submitPresentationToVerifier(
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     if (msg.includes('Network request failed') || msg.includes('Failed to fetch')) {
-      throw new Error(networkErrorHint(base, fallbackBaseUrl))
+      throw new Error(networkErrorHint(base, fallbackBaseUrl, Boolean(options.developerMode)))
     }
     throw e
   }

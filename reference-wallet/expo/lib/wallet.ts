@@ -13,6 +13,7 @@ import {
   b64uDecode,
   b64uDecodeString,
 } from './crypto'
+import { extractSubjectSubtitle, humanizeCredentialTitle } from './credentialClaims'
 import { credentialBusinessKey } from './credentialDedup'
 import { verifyImportedCredential } from './credentialVerification'
 import { assertCredentialBoundToHolder, isCredentialBoundToHolder } from './holderBinding'
@@ -130,6 +131,7 @@ export async function storeFromClaim(
     format: StoredCredential['format']
     credential: string
     issuer: string
+    issuerName?: string
     subjectDid?: string
     type?: string[]
     selectivelyDisclosable?: string[]
@@ -139,11 +141,15 @@ export async function storeFromClaim(
 ): Promise<StoreResult> {
   const holder = await loadOrCreateHolder()
   const extracted = tryExtractMeta(claim.credential, claim.format)
+  const resolvedPreview = claim.preview ?? extracted?.preview ?? { title: claim.type?.[1] ?? 'Credential' }
   const meta: Meta = {
     issuerDid: extracted?.issuerDid || claim.issuer,
     subjectDid: extracted?.subjectDid || claim.subjectDid || holder.did,
     types: claim.type ?? extracted?.types ?? ['VerifiableCredential'],
-    preview: claim.preview ?? extracted?.preview ?? { title: claim.type?.[1] ?? 'Credential' },
+    preview: {
+      title: humanizeCredentialTitle(resolvedPreview.title),
+      subtitle: resolvedPreview.subtitle ?? extracted?.preview.subtitle,
+    },
   }
   return persistVerifiedCredential(
     holder.did,
@@ -151,7 +157,10 @@ export async function storeFromClaim(
     claim.format,
     meta,
     claim.selectivelyDisclosable ?? [],
-    options,
+    {
+      ...options,
+      issuerName: options.issuerName ?? claim.issuerName,
+    },
   )
 }
 
@@ -582,8 +591,8 @@ function extractVcJwtMeta(vcJwt: string): Meta {
   const t = vc?.type
   const types = Array.isArray(t) ? t.map(String) : t ? [String(t)] : ['VerifiableCredential']
   const subject = (vc?.credentialSubject ?? {}) as Record<string, unknown>
-  const title = types.find((x) => x !== 'VerifiableCredential') ?? 'Credential'
-  const subtitle = String(subject.name ?? subject.degree ?? subject.title ?? '') || undefined
+  const title = humanizeCredentialTitle(types.find((x) => x !== 'VerifiableCredential') ?? 'Credential')
+  const subtitle = extractSubjectSubtitle(subject)
   return { issuerDid, subjectDid, types, preview: { title, subtitle } }
 }
 
@@ -594,8 +603,8 @@ function extractSdJwtMeta(sdJwtVc: string): Meta {
   const vct = String(decoded.issuerPayload.vct ?? 'Credential')
   const map: Record<string, unknown> = {}
   for (const d of decoded.disclosures) map[d.name] = d.value
-  const subtitle = String(map.name ?? map.degree ?? map.title ?? '') || undefined
-  return { issuerDid, subjectDid, types: [vct], preview: { title: vct, subtitle } }
+  const subtitle = extractSubjectSubtitle(map)
+  return { issuerDid, subjectDid, types: [vct], preview: { title: humanizeCredentialTitle(vct), subtitle } }
 }
 
 function extractVcLdMeta(rawJson: string): Meta {
@@ -606,9 +615,8 @@ function extractVcLdMeta(rawJson: string): Meta {
   const subjectDid = String(subject?.id ?? '')
   const t = parsed.type
   const types = Array.isArray(t) ? t.map(String) : t ? [String(t)] : ['VerifiableCredential']
-  const title = types.find((x) => x !== 'VerifiableCredential') ?? 'Credential'
-  const subtitle =
-    String(subject?.name ?? subject?.fullName ?? subject?.degree ?? subject?.title ?? '') || undefined
+  const title = humanizeCredentialTitle(types.find((x) => x !== 'VerifiableCredential') ?? 'Credential')
+  const subtitle = extractSubjectSubtitle(subject)
   return { issuerDid, subjectDid, types, preview: { title, subtitle } }
 }
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
+  Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -26,15 +27,17 @@ import {
   type WalletPreferences,
   type WalletState,
 } from '@/lib/wallet'
-import { credentialTrustBadge, useWalletTheme } from '@/lib/credentialDisplay'
+import { credentialTrustBadge, monoFont, useWalletTheme } from '@/lib/credentialDisplay'
 import { setPendingCredentialIdToShare } from '@/lib/pendingScanStore'
+import { mapUserFriendlyError, type FriendlyError } from '@/lib/userFriendlyErrors'
 
 export default function HomeScreen() {
   const t = useWalletTheme()
   const router = useRouter()
   const [state, setState] = useState<WalletState | null>(null)
   const [prefs, setPrefs] = useState<WalletPreferences | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<FriendlyError | null>(null)
+  const [showErrorTech, setShowErrorTech] = useState(false)
   const [detailCred, setDetailCred] = useState<StoredCredential | null>(null)
   const [query, setQuery] = useState('')
   const [refreshing, setRefreshing] = useState(false)
@@ -45,8 +48,9 @@ export default function HomeScreen() {
       setState(s)
       setPrefs(p)
       setError(null)
+      setShowErrorTech(false)
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(mapUserFriendlyError(e, 'Could not open wallet'))
     }
   }, [])
 
@@ -70,7 +74,7 @@ export default function HomeScreen() {
           setPrefs(p)
           setState((prev) => (prev ? { ...prev, credentials: creds } : prev))
         })
-        .catch((e) => setError(e instanceof Error ? e.message : String(e)))
+        .catch((e) => setError(mapUserFriendlyError(e, 'Could not open wallet')))
     }, []),
   )
 
@@ -136,15 +140,50 @@ export default function HomeScreen() {
     return (
       <View style={[s.center, s.flex, { backgroundColor: t.bg }]}>
         <Ionicons name="alert-circle-outline" size={44} color={t.danger} />
-        <Text style={[s.errorTitle, { color: t.danger }]}>Could not open wallet</Text>
-        <Text style={[s.errorBody, { color: t.textMuted }]}>{error}</Text>
-        <TouchableOpacity
-          style={[s.primaryBtn, { backgroundColor: t.primary, marginTop: 12 }]}
-          onPress={() => router.push('/settings')}
-          accessibilityRole="button"
-        >
-          <Text style={[s.primaryBtnText, { color: t.onPrimary }]}>Open Settings</Text>
-        </TouchableOpacity>
+        <Text style={[s.errorTitle, { color: t.danger }]}>{error.title}</Text>
+        <Text style={[s.errorBody, { color: t.text }]}>{error.message}</Text>
+        <Text style={[s.errorBody, { color: t.textMuted }]}>{error.nextStep}</Text>
+        {error.technicalDetail ? (
+          <View style={s.techWrap}>
+            <Pressable
+              style={s.techBtn}
+              hitSlop={6}
+              onPress={() => setShowErrorTech((v) => !v)}
+              accessibilityRole="button"
+              accessibilityState={{ expanded: showErrorTech }}
+            >
+              <Text style={[s.techBtnText, { color: t.primary }]}>
+                {showErrorTech ? 'Hide technical details' : 'Show technical details'}
+              </Text>
+              <Ionicons
+                name={showErrorTech ? 'chevron-up' : 'chevron-down'}
+                size={16}
+                color={t.primary}
+              />
+            </Pressable>
+            {showErrorTech ? (
+              <Text style={[s.techMono, { color: t.textMuted, backgroundColor: t.surface, borderColor: t.border }]} selectable>
+                {error.technicalDetail}
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
+        <View style={s.errorActions}>
+          <TouchableOpacity
+            style={[s.primaryBtn, { backgroundColor: t.primary, width: '100%' }]}
+            onPress={() => void refresh()}
+            accessibilityRole="button"
+          >
+            <Text style={[s.primaryBtnText, { color: t.onPrimary }]}>Try again</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[s.outlineBtn, { borderColor: t.border, width: '100%' }]}
+            onPress={() => router.push('/settings')}
+            accessibilityRole="button"
+          >
+            <Text style={[s.outlineBtnText, { color: t.text }]}>Open Settings</Text>
+          </TouchableOpacity>
+        </View>
       </View>
     )
   }
@@ -224,9 +263,19 @@ export default function HomeScreen() {
                 onChangeText={setQuery}
                 placeholder="Search credentials…"
                 placeholderTextColor={t.textMuted}
-                clearButtonMode="while-editing"
                 accessibilityLabel="Search credentials"
               />
+              {query.length > 0 ? (
+                <Pressable
+                  style={s.searchClearBtn}
+                  hitSlop={6}
+                  onPress={() => setQuery('')}
+                  accessibilityRole="button"
+                  accessibilityLabel="Clear search"
+                >
+                  <Ionicons name="close-circle" size={18} color={t.textMuted} />
+                </Pressable>
+              ) : null}
             </View>
           ) : null}
 
@@ -256,6 +305,13 @@ export default function HomeScreen() {
               <Text style={[s.muted, { color: t.textMuted }]}>
                 Try a different search term or clear the filter.
               </Text>
+              <TouchableOpacity
+                style={[s.outlineBtn, { borderColor: t.primary, paddingHorizontal: 22 }]}
+                onPress={() => setQuery('')}
+                accessibilityRole="button"
+              >
+                <Text style={[s.outlineBtnText, { color: t.primary }]}>Clear search</Text>
+              </TouchableOpacity>
             </View>
           ) : (
             filtered.map((c) => (
@@ -263,20 +319,6 @@ export default function HomeScreen() {
             ))
           )}
         </ScrollView>
-
-        {count > 0 ? (
-          <View style={s.fabDock} pointerEvents="box-none">
-            <TouchableOpacity
-              style={[s.fab, { backgroundColor: t.primary }, t.shadow]}
-              onPress={() => router.navigate('/scan')}
-              accessibilityRole="button"
-              accessibilityLabel="Scan QR code or tap NFC to add or share"
-            >
-              <Ionicons name="qr-code-outline" size={20} color={t.onPrimary} />
-              <Text style={[s.fabText, { color: t.onPrimary }]}>Scan / Tap</Text>
-            </TouchableOpacity>
-          </View>
-        ) : null}
       </View>
 
       <CredentialDetailModal
@@ -292,7 +334,7 @@ export default function HomeScreen() {
 
 const s = StyleSheet.create({
   flex: { flex: 1 },
-  container: { padding: 16, paddingBottom: 96 },
+  container: { padding: 16, paddingBottom: 32 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 10 },
   hero: { marginBottom: 16, paddingTop: 4 },
   heroTitle: { fontSize: 28, fontWeight: '800', letterSpacing: -0.3 },
@@ -301,13 +343,20 @@ const s = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    paddingHorizontal: 14,
+    paddingLeft: 14,
+    paddingRight: 6,
     minHeight: 46,
     borderRadius: 12,
     borderWidth: 1,
     marginBottom: 14,
   },
   searchInput: { flex: 1, fontSize: 15, paddingVertical: 8 },
+  searchClearBtn: {
+    width: 40,
+    height: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   emptyPanel: {
     borderRadius: 16,
     padding: 28,
@@ -335,23 +384,29 @@ const s = StyleSheet.create({
     marginTop: 6,
   },
   primaryBtnText: { fontWeight: '700', fontSize: 15 },
-  fabDock: {
-    position: 'absolute',
-    right: 16,
-    bottom: 16,
-    alignItems: 'flex-end',
-  },
-  fab: {
+  outlineBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 20,
-    minHeight: 52,
+    justifyContent: 'center',
+    minHeight: 48,
     borderRadius: 999,
+    borderWidth: 1.5,
   },
-  fabText: { fontSize: 15, fontWeight: '700' },
-  errorTitle: { fontWeight: '700', fontSize: 18 },
-  errorBody: { textAlign: 'center', lineHeight: 20 },
+  outlineBtnText: { fontWeight: '700', fontSize: 15 },
+  errorTitle: { fontWeight: '700', fontSize: 18, textAlign: 'center' },
+  errorBody: { textAlign: 'center', lineHeight: 20, fontSize: 14 },
+  errorActions: { width: '100%', gap: 10, marginTop: 10 },
+  techWrap: { width: '100%', alignItems: 'center', gap: 6 },
+  techBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 44, paddingHorizontal: 8 },
+  techBtnText: { fontSize: 13, fontWeight: '600' },
+  techMono: {
+    width: '100%',
+    fontFamily: monoFont,
+    fontSize: 11,
+    padding: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
   attentionBanner: {
     flexDirection: 'row',
     alignItems: 'center',

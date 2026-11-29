@@ -124,18 +124,32 @@ export function buildIssuerTrustPolicy(sources: {
   ])
 }
 
+export const BACKEND_ISSUERS_TIMEOUT_MS = 1500
+
 /**
  * Fetch the issuer DIDs belonging to the wallet's own configured backend.
- * Fails closed: network, status, or shape errors yield an empty array.
+ * Fails closed: blank URL, timeout, network, status, or shape errors yield an empty array.
  */
 export async function loadBackendIssuers(
   baseUrl: string,
   fetchImpl: typeof fetch | undefined = typeof fetch === 'function' ? fetch : undefined,
+  timeoutMs: number = BACKEND_ISSUERS_TIMEOUT_MS,
 ): Promise<string[]> {
-  if (!fetchImpl || !baseUrl) return []
+  const cleanBase = baseUrl?.trim().replace(/\/$/, '')
+  if (!fetchImpl || !cleanBase) return []
+
+  const controller = typeof AbortController === 'function' ? new AbortController() : undefined
+  const timer =
+    controller && timeoutMs > 0
+      ? setTimeout(() => {
+          controller.abort()
+        }, timeoutMs)
+      : undefined
+
   try {
-    const cleanBase = baseUrl.replace(/\/$/, '')
-    const response = await fetchImpl(`${cleanBase}${BACKEND_IDENTITY_PATH}`)
+    const response = await fetchImpl(`${cleanBase}${BACKEND_IDENTITY_PATH}`, {
+      signal: controller?.signal,
+    })
     if (!response.ok) return []
     const body = (await response.json()) as { issuerDids?: unknown } | null
     const dids = body?.issuerDids
@@ -145,12 +159,27 @@ export async function loadBackendIssuers(
     return dids
   } catch {
     return []
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
   }
 }
 
-/** Short human-scannable fingerprint for an issuer DID (e.g. `z6Mk…9a4F`). */
+/** Short human-scannable fingerprint for an issuer DID (e.g. `z6Mk…9a4F` or `example.com` for `did:web`). */
 export function shortDidFingerprint(did: string): string {
   if (!did) return 'Unknown'
+  if (did.startsWith('did:web:')) {
+    const rawHost = did.slice('did:web:'.length).split(':')[0] ?? ''
+    if (rawHost) {
+      let decoded = rawHost
+      try {
+        decoded = decodeURIComponent(rawHost)
+      } catch {
+        decoded = rawHost
+      }
+      if (decoded.length <= 36) return decoded
+      return `${decoded.slice(0, 18)}…${decoded.slice(-12)}`
+    }
+  }
   const lastSegment = did.split(':').pop() ?? did
   if (lastSegment.length <= 12) return lastSegment
   return `${lastSegment.slice(0, 6)}…${lastSegment.slice(-4)}`

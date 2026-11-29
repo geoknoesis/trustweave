@@ -15,7 +15,9 @@ import { CredentialLibraryCard } from '@/components/CredentialLibraryCard'
 import { VerifierQrScanner, VerifierQrScannerButton } from '@/components/VerifierQrScanner'
 import { NfcVerifierScanButton } from '@/components/NfcVerifierScanButton'
 import { confirmSensitiveAction } from '@/lib/biometrics'
+import { extractClaimsForDisplay } from '@/lib/credentialClaims'
 import { haptics } from '@/lib/haptics'
+import { shortDidFingerprint } from '@/lib/issuerTrust'
 import {
   bootstrap,
   createPresentation,
@@ -34,6 +36,8 @@ import {
 import {
   credentialTrustBadge,
   extractShareableClaimDetails,
+  humanizeCredentialTitle,
+  monoFont,
   useWalletTheme,
 } from '@/lib/credentialDisplay'
 import {
@@ -50,6 +54,7 @@ import {
   consumePendingCredentialIdToShare,
   consumePendingPresentationQr,
 } from '@/lib/pendingScanStore'
+import { mapUserFriendlyError, type FriendlyError } from '@/lib/userFriendlyErrors'
 
 type Phase = 'scan' | 'consent' | 'done'
 
@@ -59,13 +64,31 @@ type Status =
   | { kind: 'buildingVp' }
   | { kind: 'submitting' }
   | { kind: 'done'; response: VerificationResponse; sharedCount: number; totalCount: number }
-  | { kind: 'error'; message: string }
+  | { kind: 'error'; error: FriendlyError }
 
-function formatRequesterLabel(qr: PresentationRequestQrPayload | null, req: PresentationRequestParams | null): string {
-  if (req?.verifier && !req.verifier.startsWith('did:')) return req.verifier
+export function formatRequesterLabel(
+  qr: PresentationRequestQrPayload | null,
+  req: PresentationRequestParams | null,
+): string {
+  const verifier = req?.verifier?.trim()
+  if (verifier) {
+    if (verifier.startsWith('http://') || verifier.startsWith('https://')) {
+      try {
+        return new URL(verifier).host || verifier
+      } catch {
+        return verifier
+      }
+    }
+    if (verifier.startsWith('did:web:')) {
+      return shortDidFingerprint(verifier)
+    }
+    if (!verifier.startsWith('did:')) {
+      return verifier
+    }
+  }
   if (qr?.verifierUrl) {
     try {
-      return new URL(qr.verifierUrl).host
+      return new URL(qr.verifierUrl).host || qr.verifierUrl
     } catch {
       return qr.verifierUrl
     }
@@ -88,18 +111,27 @@ export default function PresentScreen() {
   const [disclose, setDisclose] = useState<Record<string, boolean>>({})
   const [status, setStatus] = useState<Status>({ kind: 'idle' })
   const [showTechChecks, setShowTechChecks] = useState(false)
+  const [showErrorTech, setShowErrorTech] = useState(false)
 
   const onVerifierScanned = useCallback(
     async (qr: PresentationRequestQrPayload, preferredCredId?: string | null) => {
       setScannerOpen(false)
+      setShowErrorTech(false)
       setStatus({ kind: 'loadingRequest' })
       try {
-        const wallet = await bootstrap()
+        const [wallet, freshCreds, currentPrefs] = await Promise.all([
+          bootstrap(),
+          list(),
+          getPreferences(),
+        ])
         setState(wallet)
-        const freshCreds = await list()
         setCreds(freshCreds)
+        setPrefs(currentPrefs)
         const req =
-          qr.presentationRequest ?? (await fetchPresentationRequestFromQr(qr, demoBackendBaseUrl))
+          qr.presentationRequest ??
+          (await fetchPresentationRequestFromQr(qr, demoBackendBaseUrl || undefined, {
+            developerMode: currentPrefs.developerMode,
+          }))
         const allowsVcLd = req.responseMode === 'direct_post' || Boolean(req.responseUri)
         const matching = freshCreds.filter(
           (c) =>
@@ -134,7 +166,8 @@ export default function PresentScreen() {
         setPhase('consent')
         setStatus({ kind: 'idle' })
       } catch (e) {
-        setStatus({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
+        haptics.error()
+        setStatus({ kind: 'error', error: mapUserFriendlyError(e, 'Could not start sharing') })
       }
     },
     [],
@@ -196,6 +229,10 @@ export default function PresentScreen() {
     () => (selected && selected.format === 'vc+sd-jwt' ? extractShareableClaimDetails(selected) : []),
     [selected],
   )
+  const fullSharePreviewClaims = useMemo(
+    () => (selected && selected.format !== 'vc+sd-jwt' ? extractClaimsForDisplay(selected) : []),
+    [selected],
+  )
   const sharedCount = useMemo(
     () => shareableClaims.filter((c) => disclose[c.name]).length,
     [shareableClaims, disclose],
@@ -203,8 +240,13 @@ export default function PresentScreen() {
   const totalCount = shareableClaims.length
   const hiddenCount = totalCount - sharedCount
   const requesterName = formatRequesterLabel(verifierQr, request)
+  const humanizedAcceptedTypes = useMemo(
+    () => (request?.acceptedTypes ?? []).map(humanizeCredentialTitle),
+    [request?.acceptedTypes],
+  )
 
   const onShare = async () => {
+    setShowErrorTech(false)
     let wallet: WalletState
     try {
       wallet = await bootstrap()
@@ -212,29 +254,41 @@ export default function PresentScreen() {
     } catch (e) {
       setStatus({
         kind: 'error',
-        message: e instanceof Error ? e.message : 'Wallet not ready. Go back and try again.',
+        error: mapUserFriendlyError(e, 'Wallet not ready'),
       })
       return
     }
     if (!verifierQr) {
-      setStatus({ kind: 'error', message: 'Scan a verification QR code first.' })
+      setStatus({
+        kind: 'error',
+        error: mapUserFriendlyError('Scan a verification QR code first.', 'Could not share'),
+      })
       return
     }
     if (!selectedId) {
-      setStatus({ kind: 'error', message: 'Select a credential to share.' })
+      setStatus({
+        kind: 'error',
+        error: mapUserFriendlyError('Select a credential to share.', 'Could not share'),
+      })
       return
     }
     const freshCreds = wallet.credentials.length > 0 ? wallet.credentials : await list()
     setCreds(freshCreds)
     const chosen = freshCreds.find((c) => c.id === selectedId)
     if (!chosen) {
-      setStatus({ kind: 'error', message: 'The selected credential is no longer in your wallet.' })
+      setStatus({
+        kind: 'error',
+        error: mapUserFriendlyError('The selected credential is no longer in your wallet.', 'Could not share'),
+      })
       return
     }
     if (!isCredentialBoundToHolder(chosen, wallet.holder.did)) {
       setStatus({
         kind: 'error',
-        message: 'This credential belongs to a different wallet identity. Ask the issuer for a fresh copy.',
+        error: mapUserFriendlyError(
+          'This credential belongs to a different wallet identity. Ask the issuer for a fresh copy.',
+          'Could not share',
+        ),
       })
       return
     }
@@ -243,8 +297,8 @@ export default function PresentScreen() {
     if (prefs?.biometricLockEnabled) {
       const detailSummary =
         totalCount > 0
-          ? `Share "${chosen.preview.title}" (${sharedCount} of ${totalCount} details) with ${requesterName}?`
-          : `Share "${chosen.preview.title}" with ${requesterName}?`
+          ? `Share "${humanizeCredentialTitle(chosen.preview.title)}" (${sharedCount} of ${totalCount} details) with ${requesterName}?`
+          : `Share "${humanizeCredentialTitle(chosen.preview.title)}" with ${requesterName}?`
       const approved = await confirmSensitiveAction(detailSummary)
       if (!approved) return
     }
@@ -256,8 +310,10 @@ export default function PresentScreen() {
           ? Promise.resolve(verifierQr.presentationRequest)
           : request?.responseMode === 'direct_post' || request?.responseUri
             ? Promise.resolve(request)
-            : fetchPresentationRequestFromQr(verifierQr, demoBackendBaseUrl),
-        fetchBackendIssuers(),
+            : fetchPresentationRequestFromQr(verifierQr, demoBackendBaseUrl || undefined, {
+                developerMode: prefs?.developerMode,
+              }),
+        fetchBackendIssuers(verifierQr.verifierUrl),
       ])
       setRequest(req)
       const discloseNames = Object.entries(disclose)
@@ -276,12 +332,13 @@ export default function PresentScreen() {
         vp,
         chosen.format,
         req.nonce,
-        demoBackendBaseUrl,
+        demoBackendBaseUrl || undefined,
         req,
+        { developerMode: prefs?.developerMode },
       )
       await recordWalletActivity({
         kind: 'shared',
-        title: chosen.preview.title,
+        title: humanizeCredentialTitle(chosen.preview.title),
         counterparty: requesterName,
         detailsShared: totalCount > 0 ? discloseNames.length : undefined,
         totalDetails: totalCount > 0 ? totalCount : undefined,
@@ -292,7 +349,8 @@ export default function PresentScreen() {
       setStatus({ kind: 'done', response, sharedCount: discloseNames.length, totalCount })
       setPhase('done')
     } catch (e) {
-      setStatus({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
+      haptics.error()
+      setStatus({ kind: 'error', error: mapUserFriendlyError(e, 'Sharing failed') })
     }
   }
 
@@ -302,13 +360,14 @@ export default function PresentScreen() {
     setRequest(null)
     setSelectedId(null)
     setShowTechChecks(false)
+    setShowErrorTech(false)
     setStatus({ kind: 'idle' })
   }
 
   if (!state) {
     return (
       <View style={[s.center, s.flex, { backgroundColor: t.bg }]}>
-        <ActivityIndicator color={t.primary} />
+        <ActivityIndicator color={t.primary} size="large" />
         <Text style={[s.muted, { color: t.textMuted }]}>Opening your wallet…</Text>
       </View>
     )
@@ -342,6 +401,7 @@ export default function PresentScreen() {
   // Dedicated full-screen outcome view after sharing completes (no leftover consent switches!).
   if (phase === 'done' && status.kind === 'done') {
     const ok = status.response.valid
+    const failedChecks = status.response.checks.filter((c) => !c.passed)
     return (
       <ScrollView style={[s.flex, { backgroundColor: t.bg }]} contentContainerStyle={s.container}>
         <View style={[s.outcomeCard, { backgroundColor: t.surface, borderColor: t.border }, t.shadow]}>
@@ -357,9 +417,24 @@ export default function PresentScreen() {
           </Text>
           <Text style={[s.outcomeSub, { color: t.textMuted }]}>
             {ok
-              ? `${selected?.preview.title ?? 'Credential'} was verified by ${requesterName}.`
+              ? `${humanizeCredentialTitle(selected?.preview.title ?? 'Credential')} was verified by ${requesterName}.`
               : `${requesterName} could not verify this presentation.`}
           </Text>
+
+          {!ok && failedChecks.length > 0 ? (
+            <View style={[s.failureReasonsBox, { backgroundColor: t.dangerBg, borderColor: t.danger }]}>
+              <Text style={[s.failureReasonHeading, { color: t.danger }]}>Why it failed</Text>
+              {failedChecks.map((c, idx) => (
+                <View key={idx} style={s.failureReasonItem}>
+                  <Text style={[s.failureReasonStep, { color: t.text }]}>{c.step}</Text>
+                  {c.detail ? (
+                    <Text style={[s.failureReasonDetail, { color: t.textMuted }]}>{c.detail}</Text>
+                  ) : null}
+                </View>
+              ))}
+            </View>
+          ) : null}
+
           {status.totalCount > 0 ? (
             <View style={[s.summaryPill, { backgroundColor: t.infoBg }]}>
               <Ionicons name="eye-off-outline" size={14} color={t.info} />
@@ -369,8 +444,27 @@ export default function PresentScreen() {
             </View>
           ) : null}
 
+          {!ok ? (
+            <TouchableOpacity
+              style={[s.primaryBtn, { backgroundColor: t.primary, width: '100%', marginTop: 12 }]}
+              onPress={() => {
+                setShowTechChecks(false)
+                setStatus({ kind: 'idle' })
+                setPhase(verifierQr && request ? 'consent' : 'scan')
+              }}
+              accessibilityRole="button"
+            >
+              <Text style={[s.primaryBtnText, { color: t.onPrimary }]}>Try again</Text>
+            </TouchableOpacity>
+          ) : null}
+
           <TouchableOpacity
-            style={[s.primaryBtn, { backgroundColor: t.primary, width: '100%', marginTop: 12 }]}
+            style={[
+              ok ? s.primaryBtn : s.outlineBtn,
+              ok
+                ? { backgroundColor: t.primary, width: '100%', marginTop: 12 }
+                : { borderColor: t.border, width: '100%', marginTop: 4 },
+            ]}
             onPress={() => {
               resetFlow()
               if (router.canDismiss()) router.dismissAll()
@@ -378,13 +472,16 @@ export default function PresentScreen() {
             }}
             accessibilityRole="button"
           >
-            <Text style={[s.primaryBtnText, { color: t.onPrimary }]}>Done</Text>
+            <Text style={ok ? [s.primaryBtnText, { color: t.onPrimary }] : [s.outlineBtnText, { color: t.text }]}>
+              Done
+            </Text>
           </TouchableOpacity>
         </View>
 
         <View style={[s.card, { backgroundColor: t.surface, borderColor: t.border }]}>
           <Pressable
             style={s.collapseHead}
+            hitSlop={6}
             onPress={() => setShowTechChecks((v) => !v)}
             accessibilityRole="button"
             accessibilityState={{ expanded: showTechChecks }}
@@ -412,7 +509,12 @@ export default function PresentScreen() {
                     size={16}
                     color={c.passed ? t.success : t.danger}
                   />
-                  <Text style={[s.checkStep, { color: t.text }]}>{c.step}</Text>
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <Text style={[s.checkStep, { color: t.text }]}>{c.step}</Text>
+                    {c.detail ? (
+                      <Text style={[s.checkDetail, { color: t.textMuted }]}>{c.detail}</Text>
+                    ) : null}
+                  </View>
                 </View>
               ))
             : null}
@@ -425,51 +527,88 @@ export default function PresentScreen() {
     return (
       <>
         <ScrollView style={[s.flex, { backgroundColor: t.bg }]} contentContainerStyle={s.container}>
-          <Text style={[s.heroSub, { color: t.textMuted, marginTop: 0 }]}>
-            Point your camera at a verification QR code, or hold your phone near an NFC reader.
-          </Text>
-
-          <View style={[s.scanPanel, { backgroundColor: t.surface, borderColor: t.border }, t.shadow]}>
-            <View style={[s.emptyIconCircle, { backgroundColor: t.infoBg }]}>
-              <Ionicons name="shield-checkmark-outline" size={34} color={t.primary} />
-            </View>
-            <Text style={[s.scanTitle, { color: t.text }]}>Connect to requester</Text>
-            <Text style={[s.muted, { color: t.textMuted }]}>
-              You will review and approve every detail before anything leaves your phone.
-            </Text>
-            <VerifierQrScannerButton
-              onPress={() => setScannerOpen(true)}
-              loading={status.kind === 'loadingRequest'}
-            />
-            <NfcVerifierScanButton
-              onScan={(qr) => void onVerifierScanned(qr, preferredId)}
-              onError={(message) => setStatus({ kind: 'error', message })}
-              disabled={status.kind === 'loadingRequest'}
-            />
-          </View>
-
           {status.kind === 'loadingRequest' ? (
-            <View style={s.loadingRow}>
-              <ActivityIndicator color={t.primary} />
-              <Text style={[s.muted, { color: t.textMuted }]}>Reading verification request…</Text>
+            <View style={[s.loadingCard, { backgroundColor: t.surface, borderColor: t.border }, t.shadow]}>
+              <ActivityIndicator color={t.primary} size="large" />
+              <Text style={[s.scanTitle, { color: t.text }]}>Reading verification request…</Text>
+              <Text style={[s.muted, { color: t.textMuted }]}>
+                Checking what the requester is asking for before you review anything.
+              </Text>
             </View>
-          ) : null}
+          ) : (
+            <>
+              <Text style={[s.heroSub, { color: t.textMuted, marginTop: 0 }]}>
+                Point your camera at a verification QR code, or hold your phone near an NFC reader.
+              </Text>
 
-          {status.kind === 'error' ? (
-            <View style={[s.errorPanel, { backgroundColor: t.dangerBg, borderColor: t.danger }]}>
-              <Text style={[s.errorTitle, { color: t.danger }]}>Could not start sharing</Text>
-              <Text style={[s.errorMessage, { color: t.text }]}>{status.message}</Text>
-              {status.message.includes('issuer') ? (
-                <TouchableOpacity
-                  style={[s.outlineBtn, { borderColor: t.primary, marginTop: 8 }]}
-                  onPress={() => router.replace('/scan')}
-                  accessibilityRole="button"
-                >
-                  <Text style={[s.outlineBtnText, { color: t.primary }]}>Scan issuer QR</Text>
-                </TouchableOpacity>
+              <View style={[s.scanPanel, { backgroundColor: t.surface, borderColor: t.border }, t.shadow]}>
+                <View style={[s.emptyIconCircle, { backgroundColor: t.infoBg }]}>
+                  <Ionicons name="shield-checkmark-outline" size={34} color={t.primary} />
+                </View>
+                <Text style={[s.scanTitle, { color: t.text }]}>Connect to requester</Text>
+                <Text style={[s.muted, { color: t.textMuted }]}>
+                  You will review and approve every detail before anything leaves your phone.
+                </Text>
+                <VerifierQrScannerButton
+                  onPress={() => setScannerOpen(true)}
+                  loading={false}
+                />
+                <NfcVerifierScanButton
+                  onScan={(qr) => void onVerifierScanned(qr, preferredId)}
+                  onError={(message) =>
+                    setStatus({ kind: 'error', error: mapUserFriendlyError(message, 'Could not read NFC tag') })
+                  }
+                  disabled={false}
+                />
+              </View>
+
+              {status.kind === 'error' ? (
+                <View style={[s.errorPanel, { backgroundColor: t.dangerBg, borderColor: t.danger }]}>
+                  <Text style={[s.errorTitle, { color: t.danger }]}>{status.error.title}</Text>
+                  <Text style={[s.errorMessage, { color: t.text }]}>{status.error.message}</Text>
+                  <Text style={[s.errorHint, { color: t.textMuted }]}>{status.error.nextStep}</Text>
+                  {status.error.technicalDetail ? (
+                    <View style={s.techWrap}>
+                      <Pressable
+                        style={s.techToggle}
+                        hitSlop={6}
+                        onPress={() => setShowErrorTech((v) => !v)}
+                        accessibilityRole="button"
+                        accessibilityState={{ expanded: showErrorTech }}
+                      >
+                        <Text style={[s.techToggleText, { color: t.danger }]}>
+                          {showErrorTech ? 'Hide technical details' : 'Show technical details'}
+                        </Text>
+                        <Ionicons
+                          name={showErrorTech ? 'chevron-up' : 'chevron-down'}
+                          size={15}
+                          color={t.danger}
+                        />
+                      </Pressable>
+                      {showErrorTech ? (
+                        <Text
+                          style={[s.techMono, { color: t.text, backgroundColor: t.surface, borderColor: t.border }]}
+                          selectable
+                        >
+                          {status.error.technicalDetail}
+                        </Text>
+                      ) : null}
+                    </View>
+                  ) : null}
+                  {status.error.message.toLowerCase().includes('issuer') ||
+                  status.error.nextStep.toLowerCase().includes('issuer') ? (
+                    <TouchableOpacity
+                      style={[s.outlineBtn, { borderColor: t.primary, marginTop: 8 }]}
+                      onPress={() => router.replace('/scan')}
+                      accessibilityRole="button"
+                    >
+                      <Text style={[s.outlineBtnText, { color: t.primary }]}>Scan issuer QR</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
               ) : null}
-            </View>
-          ) : null}
+            </>
+          )}
         </ScrollView>
 
         <VerifierQrScanner
@@ -485,12 +624,15 @@ export default function PresentScreen() {
     <ScrollView style={[s.flex, { backgroundColor: t.bg }]} contentContainerStyle={s.container}>
       <View style={[s.requesterCard, { backgroundColor: t.infoBg, borderColor: t.primary }]}>
         <Ionicons name="business-outline" size={22} color={t.primary} />
-        <View style={{ flex: 1, gap: 2 }}>
+        <View style={{ flex: 1, gap: 4 }}>
           <Text style={[s.requesterLabel, { color: t.primary }]}>REQUESTED BY</Text>
           <Text style={[s.requesterName, { color: t.text }]}>{requesterName}</Text>
-          {request?.acceptedTypes.length ? (
+          {request?.purpose ? (
+            <Text style={[s.requesterPurpose, { color: t.text }]}>{request.purpose}</Text>
+          ) : null}
+          {humanizedAcceptedTypes.length > 0 ? (
             <Text style={[s.requesterMeta, { color: t.textMuted }]}>
-              Accepts: {request.acceptedTypes.join(', ')}
+              Accepts: {humanizedAcceptedTypes.join(', ')}
             </Text>
           ) : null}
         </View>
@@ -538,7 +680,9 @@ export default function PresentScreen() {
             <View style={s.chipGroup}>
               <Pressable
                 style={[s.chip, { borderColor: t.border, backgroundColor: t.surfaceElevated }]}
+                hitSlop={6}
                 onPress={() => {
+                  haptics.selection()
                   const next: Record<string, boolean> = {}
                   for (const item of shareableClaims) next[item.name] = false
                   setDisclose(next)
@@ -549,7 +693,9 @@ export default function PresentScreen() {
               </Pressable>
               <Pressable
                 style={[s.chip, { borderColor: t.primary, backgroundColor: t.infoBg }]}
+                hitSlop={6}
                 onPress={() => {
+                  haptics.selection()
                   const next: Record<string, boolean> = {}
                   for (const item of shareableClaims) next[item.name] = true
                   setDisclose(next)
@@ -573,7 +719,10 @@ export default function PresentScreen() {
                     borderBottomColor: t.border,
                   },
                 ]}
-                onPress={() => setDisclose((prev) => ({ ...prev, [item.name]: !on }))}
+                onPress={() => {
+                  haptics.selection()
+                  setDisclose((prev) => ({ ...prev, [item.name]: !on }))
+                }}
                 accessibilityRole="switch"
                 accessibilityState={{ checked: on }}
                 accessibilityLabel={`${item.label}${item.value ? `: ${item.value}` : ''}`}
@@ -589,19 +738,84 @@ export default function PresentScreen() {
                 </View>
                 <Switch
                   value={on}
-                  onValueChange={(v) => setDisclose((prev) => ({ ...prev, [item.name]: v }))}
+                  onValueChange={(v) => {
+                    haptics.selection()
+                    setDisclose((prev) => ({ ...prev, [item.name]: v }))
+                  }}
                   trackColor={{ false: t.border, true: t.success }}
                 />
               </Pressable>
             )
           })}
         </View>
+      ) : selected && selected.format !== 'vc+sd-jwt' ? (
+        <View style={[s.card, { backgroundColor: t.surface, borderColor: t.border }]}>
+          <Text style={[s.sectionLabel, { color: t.textMuted, marginTop: 0 }]}>
+            DETAILS THAT WILL BE SHARED
+          </Text>
+          <Text style={[s.shareExplainer, { color: t.textMuted }]}>
+            This credential format shares all listed details together.
+          </Text>
+          {fullSharePreviewClaims.length > 0 ? (
+            <View style={s.readonlyList}>
+              {fullSharePreviewClaims.map((row) => (
+                <View
+                  key={row.key}
+                  style={[
+                    s.readonlyRow,
+                    row.depth > 0
+                      ? { marginLeft: row.depth * 12, borderLeftWidth: 2, borderLeftColor: t.border, paddingLeft: 8 }
+                      : null,
+                  ]}
+                >
+                  <Text style={[s.readonlyLabel, { color: t.textMuted }]}>{row.label}</Text>
+                  {row.value !== null ? (
+                    <Text style={[s.readonlyValue, { color: t.text }]}>{row.value}</Text>
+                  ) : null}
+                </View>
+              ))}
+            </View>
+          ) : (
+            <Text style={[s.shareExplainer, { color: t.text }]}>
+              The full credential record will be shared with {requesterName}.
+            </Text>
+          )}
+        </View>
       ) : null}
 
       {status.kind === 'error' ? (
         <View style={[s.errorPanel, { backgroundColor: t.dangerBg, borderColor: t.danger }]}>
-          <Text style={[s.errorTitle, { color: t.danger }]}>Sharing failed</Text>
-          <Text style={[s.errorMessage, { color: t.text }]}>{status.message}</Text>
+          <Text style={[s.errorTitle, { color: t.danger }]}>{status.error.title}</Text>
+          <Text style={[s.errorMessage, { color: t.text }]}>{status.error.message}</Text>
+          <Text style={[s.errorHint, { color: t.textMuted }]}>{status.error.nextStep}</Text>
+          {status.error.technicalDetail ? (
+            <View style={s.techWrap}>
+              <Pressable
+                style={s.techToggle}
+                hitSlop={6}
+                onPress={() => setShowErrorTech((v) => !v)}
+                accessibilityRole="button"
+                accessibilityState={{ expanded: showErrorTech }}
+              >
+                <Text style={[s.techToggleText, { color: t.danger }]}>
+                  {showErrorTech ? 'Hide technical details' : 'Show technical details'}
+                </Text>
+                <Ionicons
+                  name={showErrorTech ? 'chevron-up' : 'chevron-down'}
+                  size={15}
+                  color={t.danger}
+                />
+              </Pressable>
+              {showErrorTech ? (
+                <Text
+                  style={[s.techMono, { color: t.text, backgroundColor: t.surface, borderColor: t.border }]}
+                  selectable
+                >
+                  {status.error.technicalDetail}
+                </Text>
+              ) : null}
+            </View>
+          ) : null}
         </View>
       ) : null}
 
@@ -675,6 +889,14 @@ const s = StyleSheet.create({
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 12 },
   heroTitle: { fontSize: 28, fontWeight: '800', letterSpacing: -0.3 },
   heroSub: { fontSize: 14, lineHeight: 20, marginTop: -8 },
+  loadingCard: {
+    borderRadius: 18,
+    padding: 32,
+    alignItems: 'center',
+    gap: 12,
+    borderWidth: 1,
+    marginTop: 24,
+  },
   emptyIconCircle: {
     width: 70,
     height: 70,
@@ -690,7 +912,7 @@ const s = StyleSheet.create({
     gap: 12,
     borderWidth: 1,
   },
-  scanTitle: { fontSize: 17, fontWeight: '700' },
+  scanTitle: { fontSize: 17, fontWeight: '700', textAlign: 'center' },
   muted: { fontSize: 14, textAlign: 'center', lineHeight: 20 },
   requesterCard: {
     flexDirection: 'row',
@@ -702,6 +924,7 @@ const s = StyleSheet.create({
   },
   requesterLabel: { fontSize: 11, fontWeight: '700', letterSpacing: 0.6 },
   requesterName: { fontSize: 17, fontWeight: '700' },
+  requesterPurpose: { fontSize: 14, lineHeight: 20, fontWeight: '500' },
   requesterMeta: { fontSize: 13 },
   sectionLabel: { fontSize: 11, fontWeight: '700', letterSpacing: 0.6, marginTop: 4 },
   card: { borderRadius: 14, padding: 16, gap: 10, borderWidth: 1 },
@@ -724,16 +947,16 @@ const s = StyleSheet.create({
     borderRadius: 999,
   },
   summaryPillText: { fontSize: 12, fontWeight: '700' },
-  chipGroup: { flexDirection: 'row', gap: 6 },
+  chipGroup: { flexDirection: 'row', gap: 8 },
   chip: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
     borderRadius: 999,
     borderWidth: 1,
-    minHeight: 32,
+    minHeight: 40,
     justifyContent: 'center',
   },
-  chipText: { fontSize: 12, fontWeight: '700' },
+  chipText: { fontSize: 13, fontWeight: '700' },
   claimToggleRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -744,6 +967,10 @@ const s = StyleSheet.create({
   claimLabel: { fontSize: 15, fontWeight: '600' },
   claimValue: { fontSize: 14 },
   claimState: { fontSize: 11, fontWeight: '600', marginTop: 2 },
+  readonlyList: { gap: 8, marginTop: 4 },
+  readonlyRow: { gap: 2, paddingVertical: 2 },
+  readonlyLabel: { fontSize: 11, fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.4 },
+  readonlyValue: { fontSize: 15, fontWeight: '500' },
   primaryBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -767,6 +994,17 @@ const s = StyleSheet.create({
   errorPanel: { padding: 14, borderRadius: 12, gap: 6, borderWidth: 1 },
   errorTitle: { fontWeight: '700', fontSize: 15 },
   errorMessage: { fontSize: 14, lineHeight: 20 },
+  errorHint: { fontSize: 13, lineHeight: 19 },
+  techWrap: { gap: 6 },
+  techToggle: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 44 },
+  techToggleText: { fontSize: 13, fontWeight: '600' },
+  techMono: {
+    fontFamily: monoFont,
+    fontSize: 11,
+    padding: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
   outcomeCard: {
     borderRadius: 18,
     padding: 24,
@@ -784,18 +1022,31 @@ const s = StyleSheet.create({
   },
   outcomeTitle: { fontSize: 22, fontWeight: '800' },
   outcomeSub: { fontSize: 15, textAlign: 'center', lineHeight: 22 },
+  failureReasonsBox: {
+    width: '100%',
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 12,
+    gap: 6,
+    marginTop: 4,
+  },
+  failureReasonHeading: { fontSize: 12, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.5 },
+  failureReasonItem: { gap: 2 },
+  failureReasonStep: { fontSize: 14, fontWeight: '600' },
+  failureReasonDetail: { fontSize: 13, lineHeight: 18 },
   collapseHead: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    minHeight: 36,
+    minHeight: 44,
   },
   checkRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     gap: 8,
     padding: 10,
     borderRadius: 10,
   },
-  checkStep: { fontSize: 13, flex: 1 },
+  checkStep: { fontSize: 13, fontWeight: '600' },
+  checkDetail: { fontSize: 12, lineHeight: 17 },
 })

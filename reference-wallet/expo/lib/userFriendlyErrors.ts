@@ -1,0 +1,225 @@
+/**
+ * Centralized plain-English error mapper for the Expo mobile wallet.
+ *
+ * Translates HTTP status codes, OpenID4VCI/OpenID4VP OAuth error codes,
+ * network timeouts, and cryptographic/verification errors into calm,
+ * actionable user copy while preserving the original technical message
+ * for optional expandable inspection.
+ */
+
+export interface FriendlyError {
+  title: string
+  message: string
+  nextStep: string
+  technicalDetail?: string
+}
+
+function rawErrorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message || err.name
+  if (typeof err === 'string') return err
+  try {
+    return JSON.stringify(err)
+  } catch {
+    return String(err)
+  }
+}
+
+function extractHttpStatus(raw: string): number | null {
+  const match = raw.match(/\bHTTP\s+(\d{3})\b/i) ?? raw.match(/\bstatus(?:\s+code)?\s*[:=]?\s*(\d{3})\b/i)
+  if (!match) return null
+  const code = Number(match[1])
+  return Number.isFinite(code) && code >= 400 && code <= 599 ? code : null
+}
+
+/**
+ * Convert any thrown error or raw error string into a calm user-facing error
+ * with an actionable next step and optional collapsible technical detail.
+ */
+export function mapUserFriendlyError(err: unknown, fallbackTitle = 'Something went wrong'): FriendlyError {
+  const raw = rawErrorMessage(err).trim()
+  const lower = raw.toLowerCase()
+
+  const withDetail = (title: string, message: string, nextStep: string): FriendlyError => ({
+    title,
+    message,
+    nextStep,
+    technicalDetail: raw && raw !== message ? raw : undefined,
+  })
+
+  // 1. OAuth / OpenID4VCI / OpenID4VP standard error codes
+  if (lower.includes('invalid_grant') || lower.includes('already been claimed') || lower.includes('already claimed')) {
+    return withDetail(
+      'Invitation already used or expired',
+      'This credential offer can no longer be redeemed. Most offers are single-use or expire quickly.',
+      'Ask the issuer to send you a fresh QR code or claim link.',
+    )
+  }
+
+  if (lower.includes('invalid_proof')) {
+    return withDetail(
+      'Could not verify wallet proof',
+      'The issuer could not confirm the security proof from this phone. This can happen if your device clock is off or the session timed out.',
+      'Check that your phone’s date and time are set automatically, then scan the QR code again.',
+    )
+  }
+
+  if (lower.includes('invalid_credential_request')) {
+    return withDetail(
+      'Credential request rejected',
+      'The issuer did not accept the credential request for this offer.',
+      'Ask the issuer for a new QR code and try scanning again.',
+    )
+  }
+
+  if (lower.includes('unsupported_credential_type') || lower.includes('unsupported_credential_format')) {
+    return withDetail(
+      'Unsupported credential type',
+      'This wallet cannot import the credential format offered by this issuer.',
+      'Check if an updated wallet version is available or ask the issuer for a supported format.',
+    )
+  }
+
+  if (lower.includes('access_denied')) {
+    return withDetail(
+      'Access denied',
+      'The organization did not authorize this request.',
+      'Confirm with the organization that your invitation or verification session is still active.',
+    )
+  }
+
+  if (lower.includes('expired_token') || lower.includes('no longer valid or has expired')) {
+    return withDetail(
+      'Link expired',
+      'This invitation or verification session has expired.',
+      'Request a new QR code from the organization and scan it again.',
+    )
+  }
+
+  // 2. Network & timeout errors
+  if (
+    lower.includes('network request failed') ||
+    lower.includes('failed to fetch') ||
+    lower.includes('could not connect to') ||
+    lower.includes('aborterror') ||
+    lower.includes('aborted') ||
+    lower.includes('timed out') ||
+    lower.includes('timeout') ||
+    lower.includes('econnrefused') ||
+    lower.includes('enotfound')
+  ) {
+    return withDetail(
+      'Connection problem',
+      'We could not reach the organization’s server right now.',
+      'Check your Wi‑Fi or mobile data connection and try again.',
+    )
+  }
+
+  // 3. HTTP status codes
+  const status = extractHttpStatus(raw)
+  if (status === 401 || status === 403) {
+    return withDetail(
+      'Authorization required',
+      'The server rejected this request because the invitation or session is no longer authorized.',
+      'Ask the organization for a fresh QR code and scan again.',
+    )
+  }
+  if (status === 404) {
+    return withDetail(
+      'Link not found',
+      'This credential offer or verification request could not be found. It may have expired or been removed.',
+      'Ask the organization to generate a new QR code.',
+    )
+  }
+  if (status === 410) {
+    return withDetail(
+      'Invitation no longer available',
+      'This offer has expired or has already been claimed.',
+      'Request a new invitation from the issuer.',
+    )
+  }
+  if (status === 429) {
+    return withDetail(
+      'Too many attempts',
+      'The server is temporarily limiting requests.',
+      'Wait a moment and try again.',
+    )
+  }
+  if (status !== null && status >= 500) {
+    return withDetail(
+      'Service temporarily unavailable',
+      'The organization’s server ran into a temporary problem.',
+      'Wait a minute and try again.',
+    )
+  }
+
+  // 4. Cryptographic, holder-binding, validity, and local wallet errors
+  if (lower.includes('different wallet') || lower.includes('older wallet identity')) {
+    return withDetail(
+      'Issued to a different wallet',
+      'This credential is tied to a different device or an earlier wallet key.',
+      'Ask the issuer for a new QR code so it can be issued to this phone.',
+    )
+  }
+
+  if (lower.includes('removed from your trusted issuers')) {
+    return withDetail(
+      'Issuer no longer trusted',
+      'You previously removed this credential’s issuer from your trusted issuers list.',
+      'Re-add the credential from the issuer if you want to trust and share it again.',
+    )
+  }
+
+  if (lower.includes('credential has expired') || lower.includes('has expired')) {
+    return withDetail(
+      'Credential expired',
+      'This credential has passed its expiration date and can no longer be used.',
+      'Contact the issuer to request a renewed credential.',
+    )
+  }
+
+  if (lower.includes('not valid yet') || lower.includes('issue time is in the future')) {
+    return withDetail(
+      'Credential not active yet',
+      'This credential’s start date is in the future, or your phone’s clock is behind.',
+      'Check your phone’s date and time settings and try again.',
+    )
+  }
+
+  if (
+    lower.includes('signature') ||
+    lower.includes('compact jws') ||
+    lower.includes('uniquely bound') ||
+    lower.includes('holder key binding') ||
+    lower.includes('digest') ||
+    lower.includes('malformed') ||
+    lower.includes('not valid json')
+  ) {
+    return withDetail(
+      'Security check failed',
+      'This credential could not be verified. The data may be corrupted or tampered with.',
+      'Ask the issuer for a fresh QR code and scan it again.',
+    )
+  }
+
+  if (lower.includes('wallet key data') || lower.includes('signing key is missing')) {
+    return withDetail(
+      'Wallet key unavailable',
+      'Your device signing key could not be accessed.',
+      'Open Settings to reset your wallet, then ask your issuers to reissue your credentials.',
+    )
+  }
+
+  if (lower.includes('none of your stored credentials match') || lower.includes('no credentials in your wallet')) {
+    return withDetail(
+      'No matching credential',
+      raw,
+      'Add the requested credential from its issuer first, then scan this verification QR again.',
+    )
+  }
+
+  return withDetail(
+    fallbackTitle,
+    raw || 'An unexpected error occurred.',
+    'Please try again. If the problem continues, ask the organization for a new QR code.',
+  )
+}

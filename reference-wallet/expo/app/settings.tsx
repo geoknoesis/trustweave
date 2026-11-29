@@ -17,7 +17,7 @@ import { Ionicons } from '@expo/vector-icons'
 import { HolderDidQr } from '@/components/HolderDidQr'
 import { IssuerTrustSheet } from '@/components/IssuerTrustSheet'
 import { confirmSensitiveAction, getBiometricAvailability } from '@/lib/biometrics'
-import { monoFont, useWalletTheme } from '@/lib/credentialDisplay'
+import { formatIssuerLabel, monoFont, useWalletTheme } from '@/lib/credentialDisplay'
 import { demoBackendBaseUrl, fetchBackendIssuers, receiveCredential } from '@/lib/demoBackend'
 import { shortDidFingerprint } from '@/lib/issuerTrust'
 import {
@@ -284,7 +284,7 @@ export default function SettingsScreen() {
               <View key={item.did} style={[s.issuerRow, { borderTopColor: t.border }]}>
                 <View style={{ flex: 1, gap: 2 }}>
                   <Text style={[s.rowTitle, { color: t.text }]}>
-                    Issuer · {shortDidFingerprint(item.did)}
+                    {formatIssuerLabel(item.did)}
                   </Text>
                   <Text style={[s.mono, { color: t.textMuted }]} numberOfLines={1}>
                     {item.did}
@@ -296,8 +296,9 @@ export default function SettingsScreen() {
                   </View>
                 ) : (
                   <TouchableOpacity
+                    style={s.removeBtn}
                     onPress={() => handleRemoveIssuer(item.did)}
-                    hitSlop={8}
+                    hitSlop={6}
                     accessibilityRole="button"
                   >
                     <Text style={[s.removeText, { color: t.danger }]}>Remove</Text>
@@ -361,6 +362,7 @@ export default function SettingsScreen() {
         <View style={[s.card, { backgroundColor: t.surface, borderColor: t.border }]}>
           <Pressable
             style={s.collapseRow}
+            hitSlop={6}
             onPress={() => setShowIdentityQr((v) => !v)}
             accessibilityRole="button"
             accessibilityState={{ expanded: showIdentityQr }}
@@ -396,11 +398,17 @@ export default function SettingsScreen() {
           </View>
           {prefs.developerMode ? (
             <View style={{ gap: 10, marginTop: 6 }}>
-              <Text style={[s.mono, { color: t.textMuted }]}>Backend: {demoBackendBaseUrl}</Text>
+              <Text style={[s.mono, { color: t.textMuted }]}>
+                Backend: {demoBackendBaseUrl || 'Not configured (set EXPO_PUBLIC_DEMO_BACKEND_URL)'}
+              </Text>
               <TouchableOpacity
-                style={[s.outlineBtn, { borderColor: t.primary }, busy && s.disabled]}
+                style={[
+                  s.outlineBtn,
+                  { borderColor: t.primary },
+                  (busy || !demoBackendBaseUrl) && s.disabled,
+                ]}
                 onPress={handleDemoReceive}
-                disabled={busy}
+                disabled={busy || !demoBackendBaseUrl}
                 accessibilityRole="button"
               >
                 <Text style={[s.outlineBtnText, { color: t.primary }]}>
@@ -456,7 +464,8 @@ const s = StyleSheet.create({
   mono: { fontFamily: monoFont, fontSize: 11 },
   tag: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999 },
   tagText: { fontSize: 11, fontWeight: '700' },
-  removeText: { fontSize: 13, fontWeight: '700', paddingHorizontal: 6, paddingVertical: 4 },
+  removeBtn: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 6 },
+  removeText: { fontSize: 13, fontWeight: '700' },
   btnRow: { flexDirection: 'row', gap: 10 },
   outlineBtn: {
     minHeight: 44,
@@ -487,7 +496,7 @@ const s = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    minHeight: 36,
+    minHeight: 44,
   },
   noticeBanner: {
     flexDirection: 'row',

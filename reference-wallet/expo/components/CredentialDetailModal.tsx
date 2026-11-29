@@ -1,10 +1,13 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Image, Modal, Pressable, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { Ionicons } from '@expo/vector-icons'
 import type { StoredCredential } from '@/lib/storage'
 import {
   credentialSummary,
+  extractCredentialExpiryEpoch,
+  extractCredentialIssuedEpoch,
+  formatDateFromEpoch,
   formatReceivedDate,
   humanClaimName,
   monoFont,
@@ -42,11 +45,20 @@ export function CredentialDetailModal({ cred, visible, onClose, onDelete, onShar
   const t = useWalletTheme()
   const [showTech, setShowTech] = useState(false)
 
+  // Always reset expanded technical details when opening or switching credentials.
+  useEffect(() => {
+    if (visible) {
+      setShowTech(false)
+    }
+  }, [visible, cred?.id])
+
   if (!cred) return null
   const summary = credentialSummary(cred)
   const portrait = extractPortrait(cred)
   const claims = extractClaimsForDisplay(cred)
   const pill = badgeColors(summary.badge.tone, t)
+  const issuedEpoch = extractCredentialIssuedEpoch(cred)
+  const expiryEpoch = extractCredentialExpiryEpoch(cred)
 
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
@@ -108,7 +120,7 @@ export function CredentialDetailModal({ cred, visible, onClose, onDelete, onShar
             </View>
           </View>
 
-          {onShare && cred.format !== 'vc-ld' ? (
+          {onShare ? (
             <TouchableOpacity
               style={[styles.shareBtn, { backgroundColor: t.primary }]}
               onPress={() => onShare(cred)}
@@ -123,6 +135,31 @@ export function CredentialDetailModal({ cred, visible, onClose, onDelete, onShar
           <View style={[styles.section, { backgroundColor: t.surface, borderColor: t.border }]}>
             <Text style={[styles.sectionLabel, { color: t.textMuted }]}>Issued by</Text>
             <Text style={[styles.sectionValue, { color: t.text }]}>{summary.issuer}</Text>
+            {issuedEpoch !== null || expiryEpoch !== null ? (
+              <View style={[styles.datesGrid, { borderTopColor: t.border }]}>
+                {issuedEpoch !== null ? (
+                  <View style={styles.dateItem}>
+                    <Text style={[styles.fieldName, { color: t.textMuted }]}>Issued</Text>
+                    <Text style={[styles.dateValue, { color: t.text }]}>
+                      {formatDateFromEpoch(issuedEpoch)}
+                    </Text>
+                  </View>
+                ) : null}
+                {expiryEpoch !== null ? (
+                  <View style={styles.dateItem}>
+                    <Text style={[styles.fieldName, { color: t.textMuted }]}>Expires</Text>
+                    <Text
+                      style={[
+                        styles.dateValue,
+                        { color: summary.badge.label === 'Expired' ? t.danger : t.text },
+                      ]}
+                    >
+                      {formatDateFromEpoch(expiryEpoch)}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
           </View>
 
           {claims.length > 0 ? (
@@ -171,6 +208,7 @@ export function CredentialDetailModal({ cred, visible, onClose, onDelete, onShar
           <View style={[styles.section, { backgroundColor: t.surface, borderColor: t.border }]}>
             <Pressable
               style={styles.techToggle}
+              hitSlop={6}
               onPress={() => setShowTech((v) => !v)}
               accessibilityRole="button"
               accessibilityState={{ expanded: showTech }}
@@ -199,7 +237,7 @@ export function CredentialDetailModal({ cred, visible, onClose, onDelete, onShar
           </View>
 
           <TouchableOpacity
-            style={[styles.deleteBtn, { borderColor: t.dangerBg }]}
+            style={styles.deleteBtn}
             onPress={onDelete}
             accessibilityRole="button"
             accessibilityLabel={`Remove ${summary.title} from wallet`}
@@ -224,7 +262,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     minHeight: 52,
   },
-  headerAction: { minWidth: 56 },
+  headerAction: { minWidth: 56, minHeight: 44, justifyContent: 'center' },
   close: { fontSize: 16, fontWeight: '600' },
   headerTitle: { fontSize: 17, fontWeight: '700' },
   content: { padding: 16, gap: 14, paddingBottom: 32 },
@@ -285,6 +323,16 @@ const styles = StyleSheet.create({
     letterSpacing: 0.6,
   },
   sectionValue: { fontSize: 15, fontWeight: '500' },
+  datesGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 16,
+    paddingTop: 10,
+    marginTop: 2,
+    borderTopWidth: 1,
+  },
+  dateItem: { minWidth: 110, gap: 2 },
+  dateValue: { fontSize: 14, fontWeight: '600' },
   claimRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   claimName: { fontSize: 15 },
   fieldRow: { gap: 2, paddingVertical: 2 },
@@ -297,7 +345,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    minHeight: 32,
+    minHeight: 44,
   },
   techBody: { gap: 4, marginTop: 4 },
   techKey: { fontSize: 11, fontWeight: '600', marginTop: 4 },

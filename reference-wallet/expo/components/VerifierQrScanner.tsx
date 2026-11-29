@@ -1,4 +1,5 @@
-import { ActivityIndicator, Linking, StyleSheet, Text, TouchableOpacity } from 'react-native'
+import { useRef } from 'react'
+import { ActivityIndicator, Alert, Linking, StyleSheet, Text, TouchableOpacity } from 'react-native'
 import { Ionicons } from '@expo/vector-icons'
 import {
   parsePresentationRequestQr,
@@ -16,6 +17,8 @@ interface VerifierQrScannerProps {
 }
 
 export function VerifierQrScanner({ visible, onClose, onScan }: VerifierQrScannerProps) {
+  const promptOpenRef = useRef(false)
+
   return (
     <QrScannerSheet
       visible={visible}
@@ -27,7 +30,36 @@ export function VerifierQrScanner({ visible, onClose, onScan }: VerifierQrScanne
       onValidateAndAccept={(raw) => {
         const publicVerifyUrl = parsePublicVerificationUrl(raw)
         if (publicVerifyUrl) {
-          void Linking.openURL(publicVerifyUrl).catch(() => {})
+          if (!promptOpenRef.current) {
+            promptOpenRef.current = true
+            Alert.alert(
+              'Web verification link',
+              'This link lets someone view verification details in a web browser. Open it now?',
+              [
+                {
+                  text: 'Cancel',
+                  style: 'cancel',
+                  onPress: () => {
+                    promptOpenRef.current = false
+                  },
+                },
+                {
+                  text: 'Open in browser',
+                  onPress: () => {
+                    promptOpenRef.current = false
+                    onClose()
+                    void Linking.openURL(publicVerifyUrl).catch(() => {})
+                  },
+                },
+              ],
+              {
+                cancelable: true,
+                onDismiss: () => {
+                  promptOpenRef.current = false
+                },
+              },
+            )
+          }
           return explainPublicVerificationUrlMisscan()
         }
         const request = parsePresentationRequestQr(raw)

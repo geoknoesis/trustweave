@@ -41,8 +41,16 @@ class CredentialProofSerializerTest {
     fun `every proof variant survives a round trip`() {
         val proofs =
             listOf(
+                CredentialProof.DataIntegrityProof(
+                    cryptosuite = "eddsa-rdfc-2022",
+                    created = Instant.parse("2026-09-11T10:00:00Z"),
+                    verificationMethod = "did:key:z6Mk#key-1",
+                    proofPurpose = "assertionMethod",
+                    proofValue = "z3FXQjecWufY46",
+                ),
                 linkedData,
                 CredentialProof.JwtProof(jwt = "eyJhbGciOiJFZERTQSJ9.e30.sig"),
+                CredentialProof.CoseProof(coseSign1 = byteArrayOf(0xD2.toByte(), 0x84.toByte(), 0x40, 0xA0.toByte())),
                 CredentialProof.SdJwtVcProof(sdJwtVc = "eyJ0.e30.sig~disc1~", disclosures = listOf("disc1")),
                 CredentialProof.SdJwtVcProof(sdJwtVc = "eyJ0.e30.sig", disclosures = null),
             )
@@ -52,35 +60,32 @@ class CredentialProofSerializerTest {
     }
 
     @Test
-    fun `the discriminator is @type so it cannot collide with a LinkedDataProof type`() {
+    fun `spec-clean serialization omits synthetic @type while preserving LinkedDataProof type`() {
         val encoded = json.encodeToString(CredentialProofSerializer, linkedData).let { json.parseToJsonElement(it) }
         val fields = encoded.jsonObject
-        assertEquals("LinkedDataProof", fields["@type"]?.jsonPrimitive?.content)
-        // The suite name has to survive alongside the discriminator, not be overwritten by it.
+        assertEquals(null, fields["@type"], "Spec-clean W3C JSON must not emit synthetic @type discriminator")
         assertEquals("Ed25519Signature2020", fields["type"]?.jsonPrimitive?.content)
     }
 
     @Test
-    fun `each variant encodes its own discriminator`() {
-        val cases =
-            mapOf<CredentialProof, String>(
-                linkedData to "LinkedDataProof",
-                CredentialProof.JwtProof("a.b.c") to "JwtProof",
-                CredentialProof.SdJwtVcProof("a.b.c") to "SdJwtVcProof",
-            )
-        for ((proof, expected) in cases) {
-            val encoded = json.parseToJsonElement(json.encodeToString(CredentialProofSerializer, proof))
-            assertEquals(expected, encoded.jsonObject["@type"]?.jsonPrimitive?.content, expected)
-        }
+    fun `legacy @type discriminator payloads still decode cleanly`() {
+        val legacyLinkedData =
+            """{"@type":"LinkedDataProof","type":"Ed25519Signature2020","created":"2026-09-11T10:00:00Z","verificationMethod":"did:key:z6Mk#key-1","proofPurpose":"assertionMethod","proofValue":"z3FXQjecWufY46"}"""
+        val decodedLd = json.decodeFromString(CredentialProofSerializer, legacyLinkedData)
+        assertEquals(linkedData, decodedLd)
+
+        val legacyJwt = """{"@type":"JwtProof","jwt":"a.b.c"}"""
+        val decodedJwt = json.decodeFromString(CredentialProofSerializer, legacyJwt)
+        assertEquals(CredentialProof.JwtProof("a.b.c"), decodedJwt)
     }
 
     @Test
-    fun `a proof with no discriminator is refused rather than guessed`() {
+    fun `an unrecognized empty proof object without discriminator or proof fields is refused`() {
         val failure =
             assertFailsWith<SerializationException> {
-                json.decodeFromString(CredentialProofSerializer, """{"jwt":"a.b.c"}""")
+                json.decodeFromString(CredentialProofSerializer, """{"foo":"bar"}""")
             }
-        assertTrue("@type" in (failure.message ?: ""), failure.message ?: "")
+        assertTrue(failure.message?.isNotBlank() == true)
     }
 
     @Test

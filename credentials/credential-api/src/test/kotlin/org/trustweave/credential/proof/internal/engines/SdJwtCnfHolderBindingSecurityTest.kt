@@ -446,7 +446,10 @@ class SdJwtCnfHolderBindingSecurityTest {
 
             val issuerVm = rig.issuerDocument.verificationMethod.first()
             val issuerKeyId = issuerVm.id.value.substringAfter("#")
-            val issuerHeader = b64.encodeToString("""{"alg":"EdDSA","typ":"dc+sd-jwt","kid":"${issuerVm.id.value}"}""".toByteArray(Charsets.UTF_8))
+            val issuerHeader =
+                b64.encodeToString(
+                    """{"alg":"EdDSA","typ":"dc+sd-jwt","kid":"${issuerVm.id.value}"}""".toByteArray(Charsets.UTF_8),
+                )
             val issuerPayload =
                 b64.encodeToString(
                     (
@@ -459,7 +462,13 @@ class SdJwtCnfHolderBindingSecurityTest {
                             """"credentialSubject":{"id":"${rig.holderDocument.id.value}","_sd":["$digest"]}}}"""
                     ).toByteArray(Charsets.UTF_8),
                 )
-            val issuerSig = (rig.kms.sign(KeyId(issuerKeyId), "$issuerHeader.$issuerPayload".toByteArray(Charsets.UTF_8)) as SignResult.Success).signature
+            val issuerSig =
+                (
+                    rig.kms.sign(
+                        KeyId(issuerKeyId),
+                        "$issuerHeader.$issuerPayload".toByteArray(Charsets.UTF_8),
+                    ) as SignResult.Success
+                ).signature
             val issuerJwt = "$issuerHeader.$issuerPayload.${b64.encodeToString(issuerSig)}"
             val withoutKb = "$issuerJwt~$discB64~"
             val sdHash = b64.encodeToString(MessageDigest.getInstance("SHA-256").digest(withoutKb.toByteArray(Charsets.UTF_8)))
@@ -477,7 +486,13 @@ class SdJwtCnfHolderBindingSecurityTest {
                     .claim("nonce", "nonce-123")
                     .claim("sd_hash", sdHash)
                     .build()
-            val validKbJwt = SignedJWT(kbHeader, kbClaims).apply { sign(com.nimbusds.jose.crypto.ECDSASigner(holderEcJwk)) }
+            val validKbJwt =
+                SignedJWT(kbHeader, kbClaims).apply {
+                    sign(
+                        com.nimbusds.jose.crypto
+                            .ECDSASigner(holderEcJwk),
+                    )
+                }
 
             val credential =
                 VerifiableCredential(
@@ -509,7 +524,13 @@ class SdJwtCnfHolderBindingSecurityTest {
                         otherKp.public as java.security.interfaces.ECPublicKey,
                     ).privateKey(otherKp.private as java.security.interfaces.ECPrivateKey)
                     .build()
-            val wrongKeyKb = SignedJWT(kbHeader, kbClaims).apply { sign(com.nimbusds.jose.crypto.ECDSASigner(otherEcJwk)) }
+            val wrongKeyKb =
+                SignedJWT(kbHeader, kbClaims).apply {
+                    sign(
+                        com.nimbusds.jose.crypto
+                            .ECDSASigner(otherEcJwk),
+                    )
+                }
             val wrongKeyProof = CredentialProof.SdJwtVcProof(sdJwtVc = withoutKb + wrongKeyKb.serialize(), disclosures = listOf(discB64))
             val wrongKeyPres =
                 presentation.copy(
@@ -547,7 +568,10 @@ class SdJwtCnfHolderBindingSecurityTest {
 
             val issuerVm = rig.issuerDocument.verificationMethod.first()
             val issuerKeyId = issuerVm.id.value.substringAfter("#")
-            val issuerHeader = b64.encodeToString("""{"alg":"EdDSA","typ":"dc+sd-jwt","kid":"${issuerVm.id.value}"}""".toByteArray(Charsets.UTF_8))
+            val issuerHeader =
+                b64.encodeToString(
+                    """{"alg":"EdDSA","typ":"dc+sd-jwt","kid":"${issuerVm.id.value}"}""".toByteArray(Charsets.UTF_8),
+                )
             val issuerPayload =
                 b64.encodeToString(
                     (
@@ -561,7 +585,12 @@ class SdJwtCnfHolderBindingSecurityTest {
                     ).toByteArray(Charsets.UTF_8),
                 )
             val issuerSig =
-                (rig.kms.sign(KeyId(issuerKeyId), "$issuerHeader.$issuerPayload".toByteArray(Charsets.UTF_8)) as SignResult.Success).signature
+                (
+                    rig.kms.sign(
+                        KeyId(issuerKeyId),
+                        "$issuerHeader.$issuerPayload".toByteArray(Charsets.UTF_8),
+                    ) as SignResult.Success
+                ).signature
             val issuerJwt = "$issuerHeader.$issuerPayload.${b64.encodeToString(issuerSig)}"
             val withoutKb = "$issuerJwt~$discB64~"
             val sdHash = b64.encodeToString(MessageDigest.getInstance("SHA-256").digest(withoutKb.toByteArray(Charsets.UTF_8)))
@@ -579,7 +608,13 @@ class SdJwtCnfHolderBindingSecurityTest {
                     .claim("nonce", "nonce-123")
                     .claim("sd_hash", sdHash)
                     .build()
-            val validKbJwt = SignedJWT(kbHeader, kbClaims).apply { sign(com.nimbusds.jose.crypto.ECDSASigner(holderEcJwk)) }
+            val validKbJwt =
+                SignedJWT(kbHeader, kbClaims).apply {
+                    sign(
+                        com.nimbusds.jose.crypto
+                            .ECDSASigner(holderEcJwk),
+                    )
+                }
 
             val credential =
                 VerifiableCredential(
@@ -715,7 +750,9 @@ class SdJwtCnfHolderBindingSecurityTest {
                             ),
                         credentialStatus =
                             org.trustweave.credential.model.vc.CredentialStatus(
-                                id = org.trustweave.credential.identifiers.StatusListId("https://status.example/list#3"),
+                                id =
+                                    org.trustweave.credential.identifiers
+                                        .StatusListId("https://status.example/list#3"),
                                 type = "BitstringStatusListEntry",
                             ),
                     ),

@@ -29,16 +29,20 @@ class SiopV2ExchangeProtocolProvider : CredentialExchangeProtocolProvider {
     ): CredentialExchangeProtocol? {
         if (protocolName != "siop-v2") return null
 
-        val kms = options["kms"] as? KeyManagementService
-            ?: throw IllegalArgumentException("Missing 'kms' in options")
+        val kms =
+            options["kms"] as? KeyManagementService
+                ?: throw IllegalArgumentException("Missing 'kms' in options")
 
-        val httpClient = options["httpClient"] as? OkHttpClient
-            ?: org.trustweave.core.net.ssrfGuardedOkHttpClient()
+        val httpClient =
+            options["httpClient"] as? OkHttpClient
+                ?: org.trustweave.core.net
+                    .ssrfGuardedOkHttpClient()
 
-        val siopV2Service = SiopV2Service(
-            kms = kms,
-            httpClient = httpClient,
-        )
+        val siopV2Service =
+            SiopV2Service(
+                kms = kms,
+                httpClient = httpClient,
+            )
 
         return SiopV2ExchangeProtocol(siopV2Service)
     }

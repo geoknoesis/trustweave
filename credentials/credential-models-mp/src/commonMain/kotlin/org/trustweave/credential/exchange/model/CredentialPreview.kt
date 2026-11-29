@@ -10,7 +10,7 @@ import org.trustweave.credential.exchange.options.ExchangeOptions
  */
 data class CredentialPreview(
     val attributes: List<CredentialAttribute>,
-    val options: ExchangeOptions = ExchangeOptions.Empty  // Protocol-specific data here (goalCode, replacementId, etc.)
+    val options: ExchangeOptions = ExchangeOptions.Empty, // Protocol-specific data here (goalCode, replacementId, etc.)
 )
 
 /**
@@ -19,6 +19,5 @@ data class CredentialPreview(
 data class CredentialAttribute(
     val name: String,
     val value: String,
-    val mimeType: String? = null
+    val mimeType: String? = null,
 )
-

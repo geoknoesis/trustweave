@@ -1,79 +1,62 @@
 package org.trustweave.credential.model.vc
 
-import kotlinx.serialization.Contextual
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import org.trustweave.core.identifiers.Iri
 import org.trustweave.credential.identifiers.CredentialId
+import org.trustweave.credential.internal.CredentialConstants
 import org.trustweave.credential.model.CredentialType
-import org.trustweave.credential.model.vc.CredentialProof
 import org.trustweave.did.identifiers.Did
 import kotlin.time.Instant
 
 /**
- * Verifiable Presentation as defined by W3C Verifiable Credentials Data Model.
- * 
- * Supports both W3C VC 1.1 and VC 2.0 Data Models.
- * A Verifiable Presentation is a collection of Verifiable Credentials with optional proof.
- * 
- * **VC Version Support:**
- * - **VC 1.1**: Uses `https://www.w3.org/2018/credentials/v1` context
- * - **VC 2.0**: Uses `https://www.w3.org/ns/credentials/v2` context (or both contexts for compatibility)
- * 
- * **Examples:**
- * ```kotlin
- * val vp = VerifiablePresentation(
- *     id = CredentialId("https://example.com/presentations/123"),
- *     type = listOf(CredentialType("VerifiablePresentation")),
- *     holder = Did("did:example:holder"),
- *     verifiableCredential = listOf(credential1, credential2),
- *     proof = CredentialProof.LinkedDataProof(...)
- * )
- * ```
+ * Verifiable Presentation as defined by W3C Verifiable Credentials Data Model v2.0 / v2.1
+ * (with full backward compatibility for v1.1).
+ *
+ * Per VCDM 2.0 §4.12:
+ * - `@context` defaults to `https://www.w3.org/ns/credentials/v2`.
+ * - `holder` is optional (nullable [Iri]?) to support bearer and anonymous presentations.
+ * - May carry standard [VerifiableCredential]s and/or [EnvelopedVerifiableCredential]s.
+ * - May carry a Proof Set / Proof Chain via [proof] + [additionalProofs].
  */
 @Serializable
 data class VerifiablePresentation(
-    // Required VP fields
     @SerialName("@context")
-    val context: List<String> = listOf("https://www.w3.org/2018/credentials/v1"),
-    
+    val context: List<String> = listOf(CredentialConstants.VcContexts.VC_2_0),
     val id: CredentialId? = null,
-    
-    val type: List<CredentialType>,  // Must include "VerifiablePresentation"
-    
-    val holder: Iri,  // Holder IRI (typically DID, but can be URI/URN)
-    
+    val type: List<CredentialType>,
+    val holder: Iri? = null,
     @SerialName("verifiableCredential")
-    val verifiableCredential: List<VerifiableCredential>,
-    
-    // Optional VP fields
+    val verifiableCredential: List<VerifiableCredential> = emptyList(),
     @Transient
-    val expirationDate: Instant? = null,  // Serialized as ISO 8601 via manual JSON building
-    
-    val proof: CredentialProof? = null,  // Optional proof for the presentation
-    
-    // Presentation request fields (for authentication flows)
-    val challenge: String? = null,  // Challenge string for authentication
-    val domain: String? = null  // Domain string for authentication
+    val expirationDate: Instant? = null,
+    val proof: CredentialProof? = null,
+    val challenge: String? = null,
+    val domain: String? = null,
+    val envelopedCredentials: List<EnvelopedVerifiableCredential> = emptyList(),
+    val additionalProofs: List<CredentialProof> = emptyList(),
 ) {
-    /**
-     * Check if the presentation type includes "VerifiablePresentation".
-     * Per W3C VC spec, all VPs must include this base type.
-     */
+    /** All proofs attached to this presentation (Proof Set / Proof Chain). */
+    val allProofs: List<CredentialProof>
+        get() = listOfNotNull(proof) + additionalProofs
+
+    /** Check if the presentation type includes "VerifiablePresentation". */
     val isVerifiablePresentation: Boolean
         get() = type.any { it.value == "VerifiablePresentation" }
-    
-    /**
-     * Check if holder is a DID.
-     */
+
+    /** Check if holder is present and is a DID. */
     val holderIsDid: Boolean
-        get() = holder.isDid
-    
+        get() = holder?.isDid == true
+
+    /** Check if presentation uses VC 2.0 or 2.1 context. */
+    val isVc2: Boolean
+        get() =
+            context.contains(CredentialConstants.VcContexts.VC_2_0) ||
+                context.contains(CredentialConstants.VcContexts.VC_2_1)
+
     companion object {
-        /**
-         * Create VerifiablePresentation with DID holder (convenience method).
-         */
+        /** Create VerifiablePresentation with a DID holder (convenience method). */
         fun fromDidHolder(
             holder: Did,
             verifiableCredential: List<VerifiableCredential>,
@@ -82,19 +65,19 @@ data class VerifiablePresentation(
             expirationDate: Instant? = null,
             proof: CredentialProof? = null,
             challenge: String? = null,
-            domain: String? = null
-        ): VerifiablePresentation {
-            return VerifiablePresentation(
+            domain: String? = null,
+            context: List<String> = listOf(CredentialConstants.VcContexts.VC_2_0),
+        ): VerifiablePresentation =
+            VerifiablePresentation(
+                context = context,
                 id = id,
                 type = type,
-                holder = holder,  // Did extends Iri
+                holder = holder,
                 verifiableCredential = verifiableCredential,
                 expirationDate = expirationDate,
                 proof = proof,
                 challenge = challenge,
-                domain = domain
+                domain = domain,
             )
-        }
     }
 }
-

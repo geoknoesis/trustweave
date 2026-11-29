@@ -48,6 +48,7 @@ public abstract interface class org/trustweave/did/DidMethod : org/trustweave/di
 	public abstract fun deactivateDid (Lorg/trustweave/did/identifiers/Did;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun getCapabilities ()Lorg/trustweave/did/model/MethodCapabilities;
 	public abstract fun getMethod ()Ljava/lang/String;
+	public fun kmsKeyIdFor-TudvwIU (Lorg/trustweave/did/identifiers/Did;)Ljava/lang/String;
 	public abstract fun resolveDid (Lorg/trustweave/did/identifiers/Did;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun updateDid (Lorg/trustweave/did/identifiers/Did;Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
@@ -55,6 +56,7 @@ public abstract interface class org/trustweave/did/DidMethod : org/trustweave/di
 public final class org/trustweave/did/DidMethod$DefaultImpls {
 	public static synthetic fun createDid$default (Lorg/trustweave/did/DidMethod;Lorg/trustweave/did/DidCreationOptions;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public static fun getCapabilities (Lorg/trustweave/did/DidMethod;)Lorg/trustweave/did/model/MethodCapabilities;
+	public static fun kmsKeyIdFor-TudvwIU (Lorg/trustweave/did/DidMethod;Lorg/trustweave/did/identifiers/Did;)Ljava/lang/String;
 	public static fun resolveDid (Lorg/trustweave/did/DidMethod;Lorg/trustweave/did/identifiers/Did;Lorg/trustweave/did/resolution/ResolutionOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
@@ -117,6 +119,113 @@ public final class org/trustweave/did/batch/DefaultBatchOperationsService : org/
 	public fun <init> (Lorg/trustweave/did/resolver/DidResolver;)V
 	public fun resolveBatch (Ljava/util/List;ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun verifyBatch (Ljava/util/List;ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class org/trustweave/did/cid/CidConstants {
+	public static final field CONTEXT_V1 Ljava/lang/String;
+	public static final field INSTANCE Lorg/trustweave/did/cid/CidConstants;
+	public static final field TYPE_JSON_WEB_KEY Ljava/lang/String;
+	public static final field TYPE_MULTIKEY Ljava/lang/String;
+}
+
+public abstract interface class org/trustweave/did/cid/CidDocumentFetcher {
+	public abstract fun fetch (Ljava/net/URI;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class org/trustweave/did/cid/CidVerificationMethod {
+	public static final field Companion Lorg/trustweave/did/cid/CidVerificationMethod$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlinx/serialization/json/JsonObject;Lkotlin/time/Instant;Lkotlin/time/Instant;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlinx/serialization/json/JsonObject;Lkotlin/time/Instant;Lkotlin/time/Instant;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Lkotlinx/serialization/json/JsonObject;
+	public final fun component6 ()Lkotlin/time/Instant;
+	public final fun component7 ()Lkotlin/time/Instant;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlinx/serialization/json/JsonObject;Lkotlin/time/Instant;Lkotlin/time/Instant;)Lorg/trustweave/did/cid/CidVerificationMethod;
+	public static synthetic fun copy$default (Lorg/trustweave/did/cid/CidVerificationMethod;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlinx/serialization/json/JsonObject;Lkotlin/time/Instant;Lkotlin/time/Instant;ILjava/lang/Object;)Lorg/trustweave/did/cid/CidVerificationMethod;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getController ()Ljava/lang/String;
+	public final fun getExpires ()Lkotlin/time/Instant;
+	public final fun getId ()Ljava/lang/String;
+	public final fun getPublicKeyJwk ()Lkotlinx/serialization/json/JsonObject;
+	public final fun getPublicKeyMultibase ()Ljava/lang/String;
+	public final fun getRevoked ()Lkotlin/time/Instant;
+	public final fun getType ()Ljava/lang/String;
+	public fun hashCode ()I
+	public final fun isActiveAt (Lkotlin/time/Instant;)Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class org/trustweave/did/cid/CidVerificationMethod$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lorg/trustweave/did/cid/CidVerificationMethod$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lorg/trustweave/did/cid/CidVerificationMethod;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lorg/trustweave/did/cid/CidVerificationMethod;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class org/trustweave/did/cid/CidVerificationMethod$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class org/trustweave/did/cid/ControlledIdentifierDocument {
+	public static final field Companion Lorg/trustweave/did/cid/ControlledIdentifierDocument$Companion;
+	public fun <init> (Ljava/util/List;Lorg/trustweave/core/identifiers/Iri;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;)V
+	public synthetic fun <init> (Ljava/util/List;Lorg/trustweave/core/identifiers/Iri;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/util/List;
+	public final fun component10 ()Ljava/util/List;
+	public final fun component2 ()Lorg/trustweave/core/identifiers/Iri;
+	public final fun component3 ()Ljava/util/List;
+	public final fun component4 ()Ljava/util/List;
+	public final fun component5 ()Ljava/util/List;
+	public final fun component6 ()Ljava/util/List;
+	public final fun component7 ()Ljava/util/List;
+	public final fun component8 ()Ljava/util/List;
+	public final fun component9 ()Ljava/util/List;
+	public final fun copy (Ljava/util/List;Lorg/trustweave/core/identifiers/Iri;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;)Lorg/trustweave/did/cid/ControlledIdentifierDocument;
+	public static synthetic fun copy$default (Lorg/trustweave/did/cid/ControlledIdentifierDocument;Ljava/util/List;Lorg/trustweave/core/identifiers/Iri;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;ILjava/lang/Object;)Lorg/trustweave/did/cid/ControlledIdentifierDocument;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun findVerificationMethod (Ljava/lang/String;)Lorg/trustweave/did/cid/CidVerificationMethod;
+	public final fun getAlsoKnownAs ()Ljava/util/List;
+	public final fun getAssertionMethod ()Ljava/util/List;
+	public final fun getAuthentication ()Ljava/util/List;
+	public final fun getCapabilityDelegation ()Ljava/util/List;
+	public final fun getCapabilityInvocation ()Ljava/util/List;
+	public final fun getContext ()Ljava/util/List;
+	public final fun getController ()Ljava/util/List;
+	public final fun getId ()Lorg/trustweave/core/identifiers/Iri;
+	public final fun getKeyAgreement ()Ljava/util/List;
+	public final fun getVerificationMethod ()Ljava/util/List;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class org/trustweave/did/cid/ControlledIdentifierDocument$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lorg/trustweave/did/cid/ControlledIdentifierDocument$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lorg/trustweave/did/cid/ControlledIdentifierDocument;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lorg/trustweave/did/cid/ControlledIdentifierDocument;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class org/trustweave/did/cid/ControlledIdentifierDocument$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class org/trustweave/did/cid/ControlledIdentifierResolver {
+	public fun <init> ()V
+	public fun <init> (Lorg/trustweave/did/cid/CidDocumentFetcher;Z)V
+	public synthetic fun <init> (Lorg/trustweave/did/cid/CidDocumentFetcher;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun parse (Lkotlinx/serialization/json/JsonObject;)Lorg/trustweave/did/cid/ControlledIdentifierDocument;
+	public final fun resolve (Lorg/trustweave/core/identifiers/Iri;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
 public final class org/trustweave/did/discovery/DefaultDidMethodDiscoveryService : org/trustweave/did/discovery/DidMethodDiscoveryService {
@@ -550,6 +659,7 @@ public final synthetic class org/trustweave/did/model/DidDocumentMetadata$$seria
 }
 
 public final class org/trustweave/did/model/DidDocumentMetadata$Companion {
+	public final fun fromJson (Lkotlinx/serialization/json/JsonObject;)Lorg/trustweave/did/model/DidDocumentMetadata;
 	public final fun serializer ()Lkotlinx/serialization/KSerializer;
 }
 
@@ -743,20 +853,27 @@ public final class org/trustweave/did/model/VerificationMethod {
 	public static final field Companion Lorg/trustweave/did/model/VerificationMethod$Companion;
 	public fun <init> (Lorg/trustweave/did/identifiers/VerificationMethodId;Ljava/lang/String;Lorg/trustweave/did/identifiers/Did;Ljava/util/Map;Ljava/lang/String;)V
 	public synthetic fun <init> (Lorg/trustweave/did/identifiers/VerificationMethodId;Ljava/lang/String;Lorg/trustweave/did/identifiers/Did;Ljava/util/Map;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Lorg/trustweave/did/identifiers/VerificationMethodId;Ljava/lang/String;Lorg/trustweave/did/identifiers/Did;Ljava/util/Map;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;)V
+	public synthetic fun <init> (Lorg/trustweave/did/identifiers/VerificationMethodId;Ljava/lang/String;Lorg/trustweave/did/identifiers/Did;Ljava/util/Map;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Lorg/trustweave/did/identifiers/VerificationMethodId;
 	public final fun component2 ()Ljava/lang/String;
 	public final fun component3 ()Lorg/trustweave/did/identifiers/Did;
 	public final fun component4 ()Ljava/util/Map;
 	public final fun component5 ()Ljava/lang/String;
-	public final fun copy (Lorg/trustweave/did/identifiers/VerificationMethodId;Ljava/lang/String;Lorg/trustweave/did/identifiers/Did;Ljava/util/Map;Ljava/lang/String;)Lorg/trustweave/did/model/VerificationMethod;
-	public static synthetic fun copy$default (Lorg/trustweave/did/model/VerificationMethod;Lorg/trustweave/did/identifiers/VerificationMethodId;Ljava/lang/String;Lorg/trustweave/did/identifiers/Did;Ljava/util/Map;Ljava/lang/String;ILjava/lang/Object;)Lorg/trustweave/did/model/VerificationMethod;
+	public final fun component6 ()Lkotlin/time/Instant;
+	public final fun component7 ()Lkotlin/time/Instant;
+	public final fun copy (Lorg/trustweave/did/identifiers/VerificationMethodId;Ljava/lang/String;Lorg/trustweave/did/identifiers/Did;Ljava/util/Map;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;)Lorg/trustweave/did/model/VerificationMethod;
+	public static synthetic fun copy$default (Lorg/trustweave/did/model/VerificationMethod;Lorg/trustweave/did/identifiers/VerificationMethodId;Ljava/lang/String;Lorg/trustweave/did/identifiers/Did;Ljava/util/Map;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;ILjava/lang/Object;)Lorg/trustweave/did/model/VerificationMethod;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getController ()Lorg/trustweave/did/identifiers/Did;
+	public final fun getExpires ()Lkotlin/time/Instant;
 	public final fun getId ()Lorg/trustweave/did/identifiers/VerificationMethodId;
 	public final fun getPublicKeyJwk ()Ljava/util/Map;
 	public final fun getPublicKeyMultibase ()Ljava/lang/String;
+	public final fun getRevoked ()Lkotlin/time/Instant;
 	public final fun getType ()Ljava/lang/String;
 	public fun hashCode ()I
+	public final fun isExpiredOrRevokedAt (Lkotlin/time/Instant;)Z
 	public fun toString ()Ljava/lang/String;
 }
 
@@ -1459,10 +1576,192 @@ public final class org/trustweave/did/representation/DidMediaTypes {
 	public final fun normalize (Ljava/lang/String;)Ljava/lang/String;
 }
 
+public final class org/trustweave/did/resolution/DereferencingOptions {
+	public static final field Companion Lorg/trustweave/did/resolution/DereferencingOptions$Companion;
+	public fun <init> ()V
+	public fun <init> (Ljava/lang/String;Ljava/util/Map;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/util/Map;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/util/Map;
+	public final fun copy (Ljava/lang/String;Ljava/util/Map;)Lorg/trustweave/did/resolution/DereferencingOptions;
+	public static synthetic fun copy$default (Lorg/trustweave/did/resolution/DereferencingOptions;Ljava/lang/String;Ljava/util/Map;ILjava/lang/Object;)Lorg/trustweave/did/resolution/DereferencingOptions;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAccept ()Ljava/lang/String;
+	public final fun getAdditional ()Ljava/util/Map;
+	public fun hashCode ()I
+	public final fun isEmpty ()Z
+	public fun toString ()Ljava/lang/String;
+	public final fun validate ()Lorg/trustweave/did/resolver/DidResolutionError;
+}
+
+public final synthetic class org/trustweave/did/resolution/DereferencingOptions$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lorg/trustweave/did/resolution/DereferencingOptions$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lorg/trustweave/did/resolution/DereferencingOptions;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lorg/trustweave/did/resolution/DereferencingOptions;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class org/trustweave/did/resolution/DereferencingOptions$Companion {
+	public final fun fromJson (Lkotlinx/serialization/json/JsonObject;)Lorg/trustweave/did/resolution/DereferencingOptions;
+	public final fun fromQueryParameters (Ljava/util/Map;)Lorg/trustweave/did/resolution/DereferencingOptions;
+	public final fun getEMPTY ()Lorg/trustweave/did/resolution/DereferencingOptions;
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public abstract class org/trustweave/did/resolution/DidDereferencedContent {
+	public final fun toJsonElement ()Lkotlinx/serialization/json/JsonElement;
+}
+
+public final class org/trustweave/did/resolution/DidDereferencedContent$Document : org/trustweave/did/resolution/DidDereferencedContent {
+	public fun <init> (Lorg/trustweave/did/model/DidDocument;)V
+	public final fun component1 ()Lorg/trustweave/did/model/DidDocument;
+	public final fun copy (Lorg/trustweave/did/model/DidDocument;)Lorg/trustweave/did/resolution/DidDereferencedContent$Document;
+	public static synthetic fun copy$default (Lorg/trustweave/did/resolution/DidDereferencedContent$Document;Lorg/trustweave/did/model/DidDocument;ILjava/lang/Object;)Lorg/trustweave/did/resolution/DidDereferencedContent$Document;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDocument ()Lorg/trustweave/did/model/DidDocument;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class org/trustweave/did/resolution/DidDereferencedContent$RawJson : org/trustweave/did/resolution/DidDereferencedContent {
+	public fun <init> (Lkotlinx/serialization/json/JsonElement;)V
+	public final fun component1 ()Lkotlinx/serialization/json/JsonElement;
+	public final fun copy (Lkotlinx/serialization/json/JsonElement;)Lorg/trustweave/did/resolution/DidDereferencedContent$RawJson;
+	public static synthetic fun copy$default (Lorg/trustweave/did/resolution/DidDereferencedContent$RawJson;Lkotlinx/serialization/json/JsonElement;ILjava/lang/Object;)Lorg/trustweave/did/resolution/DidDereferencedContent$RawJson;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getElement ()Lkotlinx/serialization/json/JsonElement;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class org/trustweave/did/resolution/DidDereferencedContent$ServiceContent : org/trustweave/did/resolution/DidDereferencedContent {
+	public fun <init> (Lorg/trustweave/did/model/DidService;)V
+	public final fun component1 ()Lorg/trustweave/did/model/DidService;
+	public final fun copy (Lorg/trustweave/did/model/DidService;)Lorg/trustweave/did/resolution/DidDereferencedContent$ServiceContent;
+	public static synthetic fun copy$default (Lorg/trustweave/did/resolution/DidDereferencedContent$ServiceContent;Lorg/trustweave/did/model/DidService;ILjava/lang/Object;)Lorg/trustweave/did/resolution/DidDereferencedContent$ServiceContent;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getService ()Lorg/trustweave/did/model/DidService;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class org/trustweave/did/resolution/DidDereferencedContent$ServiceEndpointUri : org/trustweave/did/resolution/DidDereferencedContent {
+	public fun <init> (Ljava/lang/String;Lorg/trustweave/did/model/DidService;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Lorg/trustweave/did/model/DidService;
+	public final fun copy (Ljava/lang/String;Lorg/trustweave/did/model/DidService;)Lorg/trustweave/did/resolution/DidDereferencedContent$ServiceEndpointUri;
+	public static synthetic fun copy$default (Lorg/trustweave/did/resolution/DidDereferencedContent$ServiceEndpointUri;Ljava/lang/String;Lorg/trustweave/did/model/DidService;ILjava/lang/Object;)Lorg/trustweave/did/resolution/DidDereferencedContent$ServiceEndpointUri;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getService ()Lorg/trustweave/did/model/DidService;
+	public final fun getUri ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class org/trustweave/did/resolution/DidDereferencedContent$VerificationMethodContent : org/trustweave/did/resolution/DidDereferencedContent {
+	public fun <init> (Lorg/trustweave/did/model/VerificationMethod;)V
+	public final fun component1 ()Lorg/trustweave/did/model/VerificationMethod;
+	public final fun copy (Lorg/trustweave/did/model/VerificationMethod;)Lorg/trustweave/did/resolution/DidDereferencedContent$VerificationMethodContent;
+	public static synthetic fun copy$default (Lorg/trustweave/did/resolution/DidDereferencedContent$VerificationMethodContent;Lorg/trustweave/did/model/VerificationMethod;ILjava/lang/Object;)Lorg/trustweave/did/resolution/DidDereferencedContent$VerificationMethodContent;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getVerificationMethod ()Lorg/trustweave/did/model/VerificationMethod;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class org/trustweave/did/resolution/DidDereferencingMetadata {
+	public static final field Companion Lorg/trustweave/did/resolution/DidDereferencingMetadata$Companion;
+	public fun <init> ()V
+	public fun <init> (Ljava/lang/String;Lorg/trustweave/did/resolver/DidResolutionError;Ljava/util/Map;)V
+	public synthetic fun <init> (Ljava/lang/String;Lorg/trustweave/did/resolver/DidResolutionError;Ljava/util/Map;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Lorg/trustweave/did/resolver/DidResolutionError;
+	public final fun component3 ()Ljava/util/Map;
+	public final fun copy (Ljava/lang/String;Lorg/trustweave/did/resolver/DidResolutionError;Ljava/util/Map;)Lorg/trustweave/did/resolution/DidDereferencingMetadata;
+	public static synthetic fun copy$default (Lorg/trustweave/did/resolution/DidDereferencingMetadata;Ljava/lang/String;Lorg/trustweave/did/resolver/DidResolutionError;Ljava/util/Map;ILjava/lang/Object;)Lorg/trustweave/did/resolution/DidDereferencingMetadata;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getContentType ()Ljava/lang/String;
+	public final fun getError ()Lorg/trustweave/did/resolver/DidResolutionError;
+	public final fun getProperties ()Ljava/util/Map;
+	public fun hashCode ()I
+	public final fun toJson ()Lkotlinx/serialization/json/JsonObject;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class org/trustweave/did/resolution/DidDereferencingMetadata$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lorg/trustweave/did/resolution/DidDereferencingMetadata$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lorg/trustweave/did/resolution/DidDereferencingMetadata;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lorg/trustweave/did/resolution/DidDereferencingMetadata;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class org/trustweave/did/resolution/DidDereferencingMetadata$Companion {
+	public final fun fromJson (Lkotlinx/serialization/json/JsonObject;)Lorg/trustweave/did/resolution/DidDereferencingMetadata;
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public abstract class org/trustweave/did/resolution/DidDereferencingResult {
+}
+
+public final class org/trustweave/did/resolution/DidDereferencingResult$Failure : org/trustweave/did/resolution/DidDereferencingResult {
+	public fun <init> (Ljava/lang/String;Lorg/trustweave/did/resolver/DidResolutionError;Lorg/trustweave/did/resolution/DidDereferencingMetadata;)V
+	public synthetic fun <init> (Ljava/lang/String;Lorg/trustweave/did/resolver/DidResolutionError;Lorg/trustweave/did/resolution/DidDereferencingMetadata;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Lorg/trustweave/did/resolver/DidResolutionError;
+	public final fun component3 ()Lorg/trustweave/did/resolution/DidDereferencingMetadata;
+	public final fun copy (Ljava/lang/String;Lorg/trustweave/did/resolver/DidResolutionError;Lorg/trustweave/did/resolution/DidDereferencingMetadata;)Lorg/trustweave/did/resolution/DidDereferencingResult$Failure;
+	public static synthetic fun copy$default (Lorg/trustweave/did/resolution/DidDereferencingResult$Failure;Ljava/lang/String;Lorg/trustweave/did/resolver/DidResolutionError;Lorg/trustweave/did/resolution/DidDereferencingMetadata;ILjava/lang/Object;)Lorg/trustweave/did/resolution/DidDereferencingResult$Failure;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDereferencingMetadata ()Lorg/trustweave/did/resolution/DidDereferencingMetadata;
+	public final fun getDidUrl ()Ljava/lang/String;
+	public final fun getError ()Lorg/trustweave/did/resolver/DidResolutionError;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class org/trustweave/did/resolution/DidDereferencingResult$Success : org/trustweave/did/resolution/DidDereferencingResult {
+	public fun <init> (Lorg/trustweave/did/resolution/DidDereferencedContent;Lorg/trustweave/did/model/DidDocumentMetadata;Lorg/trustweave/did/resolution/DidDereferencingMetadata;)V
+	public synthetic fun <init> (Lorg/trustweave/did/resolution/DidDereferencedContent;Lorg/trustweave/did/model/DidDocumentMetadata;Lorg/trustweave/did/resolution/DidDereferencingMetadata;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Lorg/trustweave/did/resolution/DidDereferencedContent;
+	public final fun component2 ()Lorg/trustweave/did/model/DidDocumentMetadata;
+	public final fun component3 ()Lorg/trustweave/did/resolution/DidDereferencingMetadata;
+	public final fun copy (Lorg/trustweave/did/resolution/DidDereferencedContent;Lorg/trustweave/did/model/DidDocumentMetadata;Lorg/trustweave/did/resolution/DidDereferencingMetadata;)Lorg/trustweave/did/resolution/DidDereferencingResult$Success;
+	public static synthetic fun copy$default (Lorg/trustweave/did/resolution/DidDereferencingResult$Success;Lorg/trustweave/did/resolution/DidDereferencedContent;Lorg/trustweave/did/model/DidDocumentMetadata;Lorg/trustweave/did/resolution/DidDereferencingMetadata;ILjava/lang/Object;)Lorg/trustweave/did/resolution/DidDereferencingResult$Success;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getContent ()Lorg/trustweave/did/resolution/DidDereferencedContent;
+	public final fun getContentMetadata ()Lorg/trustweave/did/model/DidDocumentMetadata;
+	public final fun getDereferencingMetadata ()Lorg/trustweave/did/resolution/DidDereferencingMetadata;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class org/trustweave/did/resolution/DidDereferencingResultJson {
+	public static final field INSTANCE Lorg/trustweave/did/resolution/DidDereferencingResultJson;
+	public static final field MEDIA_TYPE Ljava/lang/String;
+	public final fun toJson (Lorg/trustweave/did/resolution/DidDereferencingResult;)Lkotlinx/serialization/json/JsonObject;
+}
+
 public final class org/trustweave/did/resolution/DidResolutionResultJson {
 	public static final field INSTANCE Lorg/trustweave/did/resolution/DidResolutionResultJson;
 	public static final field MEDIA_TYPE Ljava/lang/String;
 	public final fun toJson (Lorg/trustweave/did/resolver/DidResolutionResult;)Lkotlinx/serialization/json/JsonObject;
+}
+
+public final class org/trustweave/did/resolution/DidUrlDereferencer {
+	public static final field DEFAULT_MAX_DEPTH I
+	public static final field INSTANCE Lorg/trustweave/did/resolution/DidUrlDereferencer;
+	public final fun dereference (Lorg/trustweave/did/resolver/DidResolver;Ljava/lang/String;Lorg/trustweave/did/resolution/DereferencingOptions;ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun dereference$default (Lorg/trustweave/did/resolution/DidUrlDereferencer;Lorg/trustweave/did/resolver/DidResolver;Ljava/lang/String;Lorg/trustweave/did/resolution/DereferencingOptions;ILkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun dereference-0UUkDIQ (Lorg/trustweave/did/resolver/DidResolver;Ljava/lang/String;Lorg/trustweave/did/resolution/DereferencingOptions;ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun dereference-0UUkDIQ$default (Lorg/trustweave/did/resolution/DidUrlDereferencer;Lorg/trustweave/did/resolver/DidResolver;Ljava/lang/String;Lorg/trustweave/did/resolution/DereferencingOptions;ILkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 }
 
 public final class org/trustweave/did/resolution/ResolutionOptions {
@@ -1488,6 +1787,7 @@ public final class org/trustweave/did/resolution/ResolutionOptions {
 	public fun hashCode ()I
 	public final fun isEmpty ()Z
 	public final fun methodSpecificOptions ()Ljava/util/Set;
+	public final fun toQueryParameters ()Ljava/util/Map;
 	public fun toString ()Ljava/lang/String;
 	public final fun validate ()Lorg/trustweave/did/resolver/DidResolutionError;
 }
@@ -1514,6 +1814,8 @@ public final class org/trustweave/did/resolver/CachingDidResolver : org/trustwea
 	public synthetic fun <init> (Lorg/trustweave/did/resolver/DidResolver;JILkotlin/time/Clock;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public synthetic fun <init> (Lorg/trustweave/did/resolver/DidResolver;JILkotlin/time/Clock;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun clear ()V
+	public fun dereference (Ljava/lang/String;Lorg/trustweave/did/resolution/DereferencingOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun dereference-ueCU9Mg (Ljava/lang/String;Lorg/trustweave/did/resolution/DereferencingOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun getSize ()I
 	public final fun invalidate (Lorg/trustweave/did/identifiers/Did;)V
 	public fun resolve (Lorg/trustweave/did/identifiers/Did;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -1523,16 +1825,23 @@ public final class org/trustweave/did/resolver/CachingDidResolver : org/trustwea
 public final class org/trustweave/did/resolver/DecentralizedResolutionStrategy : org/trustweave/did/resolver/DidResolver {
 	public synthetic fun <init> (Lorg/trustweave/did/resolver/DidResolver;Lorg/trustweave/did/resolver/DidResolver;Ljava/util/Map;JILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public synthetic fun <init> (Lorg/trustweave/did/resolver/DidResolver;Lorg/trustweave/did/resolver/DidResolver;Ljava/util/Map;JLkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun dereference (Ljava/lang/String;Lorg/trustweave/did/resolution/DereferencingOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun dereference-ueCU9Mg (Ljava/lang/String;Lorg/trustweave/did/resolution/DereferencingOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun resolve (Lorg/trustweave/did/identifiers/Did;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun resolve (Lorg/trustweave/did/identifiers/Did;Lorg/trustweave/did/resolution/ResolutionOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
 public final class org/trustweave/did/resolver/DefaultUniversalResolver : org/trustweave/did/resolver/UniversalResolver {
+	public static final field Companion Lorg/trustweave/did/resolver/DefaultUniversalResolver$Companion;
 	public fun <init> (Ljava/lang/String;ILjava/lang/String;Lorg/trustweave/did/resolver/UniversalResolverProtocolAdapter;Lorg/trustweave/did/resolver/RetryConfig;Ljava/net/http/HttpClient;)V
 	public synthetic fun <init> (Ljava/lang/String;ILjava/lang/String;Lorg/trustweave/did/resolver/UniversalResolverProtocolAdapter;Lorg/trustweave/did/resolver/RetryConfig;Ljava/net/http/HttpClient;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public fun getBaseUrl ()Ljava/lang/String;
 	public fun getSupportedMethods (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun resolveDid (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun resolveDid (Ljava/lang/String;Lorg/trustweave/did/resolution/ResolutionOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class org/trustweave/did/resolver/DefaultUniversalResolver$Companion {
 }
 
 public final class org/trustweave/did/resolver/DidErrorType {
@@ -1783,16 +2092,26 @@ public final class org/trustweave/did/resolver/DidResolutionResultExtensionsKt {
 }
 
 public abstract interface class org/trustweave/did/resolver/DidResolver {
+	public fun dereference (Ljava/lang/String;Lorg/trustweave/did/resolution/DereferencingOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun dereference$default (Lorg/trustweave/did/resolver/DidResolver;Ljava/lang/String;Lorg/trustweave/did/resolution/DereferencingOptions;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public fun dereference-ueCU9Mg (Ljava/lang/String;Lorg/trustweave/did/resolution/DereferencingOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun dereference-ueCU9Mg$default (Lorg/trustweave/did/resolver/DidResolver;Ljava/lang/String;Lorg/trustweave/did/resolution/DereferencingOptions;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public abstract fun resolve (Lorg/trustweave/did/identifiers/Did;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun resolve (Lorg/trustweave/did/identifiers/Did;Lorg/trustweave/did/resolution/ResolutionOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
 public final class org/trustweave/did/resolver/DidResolver$DefaultImpls {
+	public static fun dereference (Lorg/trustweave/did/resolver/DidResolver;Ljava/lang/String;Lorg/trustweave/did/resolution/DereferencingOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun dereference$default (Lorg/trustweave/did/resolver/DidResolver;Ljava/lang/String;Lorg/trustweave/did/resolution/DereferencingOptions;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public static fun dereference-ueCU9Mg (Lorg/trustweave/did/resolver/DidResolver;Ljava/lang/String;Lorg/trustweave/did/resolution/DereferencingOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun dereference-ueCU9Mg$default (Lorg/trustweave/did/resolver/DidResolver;Ljava/lang/String;Lorg/trustweave/did/resolution/DereferencingOptions;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public static fun resolve (Lorg/trustweave/did/resolver/DidResolver;Lorg/trustweave/did/identifiers/Did;Lorg/trustweave/did/resolution/ResolutionOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
 public final class org/trustweave/did/resolver/FallbackDidResolver : org/trustweave/did/resolver/DidResolver {
 	public fun <init> (Lorg/trustweave/did/resolver/DidResolver;Lorg/trustweave/did/resolver/DidResolver;)V
+	public fun dereference (Ljava/lang/String;Lorg/trustweave/did/resolution/DereferencingOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun dereference-ueCU9Mg (Ljava/lang/String;Lorg/trustweave/did/resolution/DereferencingOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun resolve (Lorg/trustweave/did/identifiers/Did;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun resolve (Lorg/trustweave/did/identifiers/Did;Lorg/trustweave/did/resolution/ResolutionOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
@@ -1803,6 +2122,8 @@ public final class org/trustweave/did/resolver/FallbackDidResolverKt {
 
 public final class org/trustweave/did/resolver/RegistryBasedResolver : org/trustweave/did/resolver/DidResolver {
 	public fun <init> (Lorg/trustweave/did/registry/DidMethodRegistry;)V
+	public fun dereference (Ljava/lang/String;Lorg/trustweave/did/resolution/DereferencingOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun dereference-ueCU9Mg (Ljava/lang/String;Lorg/trustweave/did/resolution/DereferencingOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun resolve (Lorg/trustweave/did/identifiers/Did;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun resolve (Lorg/trustweave/did/identifiers/Did;Lorg/trustweave/did/resolution/ResolutionOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
@@ -1813,6 +2134,8 @@ public final class org/trustweave/did/resolver/RegistryBasedResolverKt {
 
 public final class org/trustweave/did/resolver/ResolutionFallbackStrategy : org/trustweave/did/resolver/DidResolver {
 	public fun <init> (Ljava/util/List;)V
+	public fun dereference (Ljava/lang/String;Lorg/trustweave/did/resolution/DereferencingOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun dereference-ueCU9Mg (Ljava/lang/String;Lorg/trustweave/did/resolution/DereferencingOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun resolve (Lorg/trustweave/did/identifiers/Did;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun resolve (Lorg/trustweave/did/identifiers/Did;Lorg/trustweave/did/resolution/ResolutionOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
@@ -1863,6 +2186,11 @@ public abstract interface class org/trustweave/did/resolver/UniversalResolver {
 	public abstract fun getBaseUrl ()Ljava/lang/String;
 	public abstract fun getSupportedMethods (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun resolveDid (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun resolveDid (Ljava/lang/String;Lorg/trustweave/did/resolution/ResolutionOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class org/trustweave/did/resolver/UniversalResolver$DefaultImpls {
+	public static fun resolveDid (Lorg/trustweave/did/resolver/UniversalResolver;Ljava/lang/String;Lorg/trustweave/did/resolution/ResolutionOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
 public abstract interface class org/trustweave/did/resolver/UniversalResolverProtocolAdapter {
@@ -2031,6 +2359,7 @@ public final class org/trustweave/did/telemetry/TelemetryDidMethod : org/trustwe
 	public fun getCapabilities ()Lorg/trustweave/did/model/MethodCapabilities;
 	public final fun getDelegate ()Lorg/trustweave/did/DidMethod;
 	public fun getMethod ()Ljava/lang/String;
+	public fun kmsKeyIdFor-TudvwIU (Lorg/trustweave/did/identifiers/Did;)Ljava/lang/String;
 	public fun resolveDid (Lorg/trustweave/did/identifiers/Did;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun resolveDid (Lorg/trustweave/did/identifiers/Did;Lorg/trustweave/did/resolution/ResolutionOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun updateDid (Lorg/trustweave/did/identifiers/Did;Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;

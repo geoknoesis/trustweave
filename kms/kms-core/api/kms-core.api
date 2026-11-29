@@ -33,6 +33,18 @@ public final class org/trustweave/kms/Algorithm$Ed25519 : org/trustweave/kms/Alg
 	public static final field INSTANCE Lorg/trustweave/kms/Algorithm$Ed25519;
 }
 
+public final class org/trustweave/kms/Algorithm$MlDsa44 : org/trustweave/kms/Algorithm {
+	public static final field INSTANCE Lorg/trustweave/kms/Algorithm$MlDsa44;
+}
+
+public final class org/trustweave/kms/Algorithm$MlDsa65 : org/trustweave/kms/Algorithm {
+	public static final field INSTANCE Lorg/trustweave/kms/Algorithm$MlDsa65;
+}
+
+public final class org/trustweave/kms/Algorithm$MlDsa87 : org/trustweave/kms/Algorithm {
+	public static final field INSTANCE Lorg/trustweave/kms/Algorithm$MlDsa87;
+}
+
 public final class org/trustweave/kms/Algorithm$P256 : org/trustweave/kms/Algorithm {
 	public static final field INSTANCE Lorg/trustweave/kms/Algorithm$P256;
 }
@@ -75,6 +87,10 @@ public final class org/trustweave/kms/Algorithm$SecurityLevel : java/lang/Enum {
 	public static fun getEntries ()Lkotlin/enums/EnumEntries;
 	public static fun valueOf (Ljava/lang/String;)Lorg/trustweave/kms/Algorithm$SecurityLevel;
 	public static fun values ()[Lorg/trustweave/kms/Algorithm$SecurityLevel;
+}
+
+public final class org/trustweave/kms/Algorithm$SlhDsa : org/trustweave/kms/Algorithm {
+	public static final field INSTANCE Lorg/trustweave/kms/Algorithm$SlhDsa;
 }
 
 public final class org/trustweave/kms/AlgorithmDiscovery {

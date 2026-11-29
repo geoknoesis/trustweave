@@ -36,5 +36,5 @@ enum class ExchangeOperation {
     REQUEST_PROOF,
 
     /** Prover presents a proof to verifier */
-    PRESENT_PROOF
+    PRESENT_PROOF,
 }

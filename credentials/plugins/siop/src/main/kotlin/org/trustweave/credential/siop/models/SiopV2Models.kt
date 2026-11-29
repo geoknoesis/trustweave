@@ -8,18 +8,32 @@ import org.trustweave.credential.pex.PresentationSubmission
 
 @Serializable
 enum class SiopClientIdScheme {
-    @SerialName("pre-registered") PRE_REGISTERED,
-    @SerialName("redirect_uri") REDIRECT_URI,
-    @SerialName("entity_id") ENTITY_ID,
-    @SerialName("did") DID,
+    @SerialName("pre-registered")
+    PRE_REGISTERED,
+
+    @SerialName("redirect_uri")
+    REDIRECT_URI,
+
+    @SerialName("entity_id")
+    ENTITY_ID,
+
+    @SerialName("did")
+    DID,
 }
 
 @Serializable
 enum class SiopResponseMode {
-    @SerialName("direct_post") DIRECT_POST,
-    @SerialName("direct_post.jwt") DIRECT_POST_JWT,
-    @SerialName("fragment") FRAGMENT,
-    @SerialName("form_post") FORM_POST,
+    @SerialName("direct_post")
+    DIRECT_POST,
+
+    @SerialName("direct_post.jwt")
+    DIRECT_POST_JWT,
+
+    @SerialName("fragment")
+    FRAGMENT,
+
+    @SerialName("form_post")
+    FORM_POST,
 }
 
 @Serializable

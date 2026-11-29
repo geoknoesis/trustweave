@@ -49,7 +49,8 @@ class SiopV2DeactivatedDidRegressionTest {
             val ecKey = ECKeyGenerator(Curve.P_256).keyID(kid).generate()
 
             val claims =
-                JWTClaimsSet.Builder()
+                JWTClaimsSet
+                    .Builder()
                     .issuer(clientDid.value)
                     .claim("client_id", clientDid.value)
                     .claim("response_type", "id_token")

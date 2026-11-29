@@ -3,6 +3,8 @@ package org.trustweave.kms.inmemory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo
+import org.bouncycastle.jcajce.spec.MLDSAParameterSpec
+import org.bouncycastle.jcajce.spec.SLHDSAParameterSpec
 import org.bouncycastle.jce.ECNamedCurveTable
 import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.slf4j.LoggerFactory
@@ -146,6 +148,10 @@ class InMemoryKeyManagementService(
                 Algorithm.RSA.RSA_2048,
                 Algorithm.RSA.RSA_3072,
                 Algorithm.RSA.RSA_4096,
+                Algorithm.MlDsa44,
+                Algorithm.MlDsa65,
+                Algorithm.MlDsa87,
+                Algorithm.SlhDsa,
             )
 
         /**
@@ -535,6 +541,26 @@ class InMemoryKeyManagementService(
                     generator.initialize(algorithm.keySize)
                     generator
                 }
+                is Algorithm.MlDsa44 -> {
+                    val generator = KeyPairGenerator.getInstance("ML-DSA", BC_PROVIDER)
+                    generator.initialize(MLDSAParameterSpec.ml_dsa_44)
+                    generator
+                }
+                is Algorithm.MlDsa65 -> {
+                    val generator = KeyPairGenerator.getInstance("ML-DSA", BC_PROVIDER)
+                    generator.initialize(MLDSAParameterSpec.ml_dsa_65)
+                    generator
+                }
+                is Algorithm.MlDsa87 -> {
+                    val generator = KeyPairGenerator.getInstance("ML-DSA", BC_PROVIDER)
+                    generator.initialize(MLDSAParameterSpec.ml_dsa_87)
+                    generator
+                }
+                is Algorithm.SlhDsa -> {
+                    val generator = KeyPairGenerator.getInstance("SLH-DSA", BC_PROVIDER)
+                    generator.initialize(SLHDSAParameterSpec.slh_dsa_sha2_128s)
+                    generator
+                }
                 else -> throw IllegalArgumentException("Unsupported algorithm: ${algorithm.name}")
             }
 
@@ -645,6 +671,15 @@ class InMemoryKeyManagementService(
                     JwkKeys.E to Base64.getUrlEncoder().withoutPadding().encodeToString(toUnsignedByteArray(rsaPublicKey.publicExponent)),
                 )
             }
+            is Algorithm.MlDsa44, is Algorithm.MlDsa65, is Algorithm.MlDsa87, is Algorithm.SlhDsa -> {
+                val spki = SubjectPublicKeyInfo.getInstance(publicKey.encoded)
+                val rawBytes = spki.publicKeyData.bytes
+                mapOf(
+                    JwkKeys.KTY to "AKP",
+                    "alg" to algorithm.name,
+                    "pub" to Base64.getUrlEncoder().withoutPadding().encodeToString(rawBytes),
+                )
+            }
             else -> throw IllegalArgumentException("Unsupported algorithm for JWK conversion: ${algorithm.name}")
         }
     }
@@ -723,6 +758,18 @@ class InMemoryKeyManagementService(
                             else -> throw IllegalArgumentException("Unsupported RSA key size: ${algorithm.keySize}")
                         }
                     val signer = Signature.getInstance(hashAlgorithm)
+                    signer.initSign(privateKey)
+                    signer.update(data)
+                    signer.sign()
+                }
+                is Algorithm.MlDsa44, is Algorithm.MlDsa65, is Algorithm.MlDsa87 -> {
+                    val signer = Signature.getInstance("ML-DSA", BC_PROVIDER)
+                    signer.initSign(privateKey)
+                    signer.update(data)
+                    signer.sign()
+                }
+                is Algorithm.SlhDsa -> {
+                    val signer = Signature.getInstance("SLH-DSA", BC_PROVIDER)
                     signer.initSign(privateKey)
                     signer.update(data)
                     signer.sign()

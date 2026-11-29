@@ -263,8 +263,11 @@ private fun buildIssuanceRequest(body: IssueCredentialRequest): IssuanceRequest 
 
     val format =
         when (opts?.format?.lowercase()) {
-            "vc-jwt" -> ProofSuiteId.VC_JWT
-            "sd-jwt-vc" -> ProofSuiteId.SD_JWT_VC
+            "vc-jwt", "vc+jwt", "application/vc+jwt" -> ProofSuiteId.VC_JWT
+            "vc+cose", "vc-cose", "application/vc+cose" -> ProofSuiteId.VC_COSE
+            "vc+sd-jwt", "application/vc+sd-jwt" -> ProofSuiteId.VC_SD_JWT
+            "sd-jwt-vc", "dc+sd-jwt", "application/dc+sd-jwt" -> ProofSuiteId.SD_JWT_VC
+            "data-integrity", "di" -> ProofSuiteId.DATA_INTEGRITY
             else -> ProofSuiteId.VC_LD
         }
 

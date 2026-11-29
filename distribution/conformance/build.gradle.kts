@@ -26,7 +26,9 @@ val conformanceTestRuntimeOnly by configurations.getting {
 dependencies {
     conformanceTestImplementation(project(":common"))
     conformanceTestImplementation(project(":kms:kms-core"))
+    conformanceTestImplementation(project(":kms:plugins:inmemory"))
     conformanceTestImplementation(project(":credentials:credential-api"))
+    conformanceTestImplementation(project(":credentials:plugins:status-list:bitstring"))
     conformanceTestImplementation(project(":credentials:plugins:presentation-exchange"))
     conformanceTestImplementation(project(":did:did-core"))
     conformanceTestImplementation(project(":did:plugins:base"))
@@ -64,7 +66,7 @@ tasks.register<Test>("conformanceTest") {
     // Bump this number UP when intentionally adding conformance tests. If it fires unexpectedly,
     // do not just bump it — open the HTML report (reports/conformance/html/index.html) and check
     // its stderr panel for a "must not return a value. It will not be executed." warning first.
-    val minimumExpectedTestCount = 38
+    val minimumExpectedTestCount = 45
     afterSuite(
         KotlinClosure2<TestDescriptor, TestResult, Unit>({ descriptor, result ->
             if (descriptor.parent == null) {
@@ -76,10 +78,10 @@ tasks.register<Test>("conformanceTest") {
                             "dropped a @Test method at discovery time (e.g. a non-Unit-returning " +
                             "expression-bodied test) rather than a genuine drop in test count — " +
                             "check the HTML report's stderr panel before assuming this threshold " +
-                            "is simply stale."
+                            "is simply stale.",
                     )
                 }
             }
-        })
+        }),
     )
 }

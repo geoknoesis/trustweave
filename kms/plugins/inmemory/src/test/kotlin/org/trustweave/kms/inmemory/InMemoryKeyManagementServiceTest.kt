@@ -56,7 +56,11 @@ class InMemoryKeyManagementServiceTest {
             assertTrue(supported.contains(Algorithm.RSA.RSA_2048))
             assertTrue(supported.contains(Algorithm.RSA.RSA_3072))
             assertTrue(supported.contains(Algorithm.RSA.RSA_4096))
-            assertEquals(8, supported.size)
+            assertTrue(supported.contains(Algorithm.MlDsa44))
+            assertTrue(supported.contains(Algorithm.MlDsa65))
+            assertTrue(supported.contains(Algorithm.MlDsa87))
+            assertTrue(supported.contains(Algorithm.SlhDsa))
+            assertEquals(12, supported.size)
         }
 
     @Test

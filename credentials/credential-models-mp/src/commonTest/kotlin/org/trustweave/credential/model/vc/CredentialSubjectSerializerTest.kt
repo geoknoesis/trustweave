@@ -30,22 +30,24 @@ import kotlin.time.Instant
  * claims under `credentialSubject.claims.{...}`, which external verifiers reject.
  */
 class CredentialSubjectSerializerTest {
-
-    private val json = Json {
-        encodeDefaults = false
-        ignoreUnknownKeys = true
-        serializersModule = SerializationModule.default
-    }
+    private val json =
+        Json {
+            encodeDefaults = false
+            ignoreUnknownKeys = true
+            serializersModule = SerializationModule.default
+        }
 
     @Test
     fun `serialize flattens claims to top level and emits id`() {
-        val subject = CredentialSubject(
-            id = Iri("did:example:s"),
-            claims = mapOf(
-                "name" to JsonPrimitive("Jane"),
-                "degree" to JsonPrimitive("BS"),
-            ),
-        )
+        val subject =
+            CredentialSubject(
+                id = Iri("did:example:s"),
+                claims =
+                    mapOf(
+                        "name" to JsonPrimitive("Jane"),
+                        "degree" to JsonPrimitive("BS"),
+                    ),
+            )
 
         val obj = json.encodeToJsonElement(subject).jsonObject
 
@@ -71,14 +73,16 @@ class CredentialSubjectSerializerTest {
 
     @Test
     fun `round trip preserves id and all claims`() {
-        val original = CredentialSubject(
-            id = Iri("did:example:holder"),
-            claims = mapOf(
-                "name" to JsonPrimitive("Jane Smith"),
-                "age" to JsonPrimitive(28),
-                "active" to JsonPrimitive(true),
-            ),
-        )
+        val original =
+            CredentialSubject(
+                id = Iri("did:example:holder"),
+                claims =
+                    mapOf(
+                        "name" to JsonPrimitive("Jane Smith"),
+                        "age" to JsonPrimitive(28),
+                        "active" to JsonPrimitive(true),
+                    ),
+            )
 
         val encoded = json.encodeToString(CredentialSubject.serializer(), original)
         val decoded = json.decodeFromString(CredentialSubject.serializer(), encoded)
@@ -88,10 +92,11 @@ class CredentialSubjectSerializerTest {
 
     @Test
     fun `null id serializes without id key and still flattens claims`() {
-        val subject = CredentialSubject(
-            id = null,
-            claims = mapOf("name" to JsonPrimitive("Anon")),
-        )
+        val subject =
+            CredentialSubject(
+                id = null,
+                claims = mapOf("name" to JsonPrimitive("Anon")),
+            )
 
         val obj = json.encodeToJsonElement(subject).jsonObject
 
@@ -103,10 +108,11 @@ class CredentialSubjectSerializerTest {
 
     @Test
     fun `deserialize without id yields null id`() {
-        val decoded = json.decodeFromString(
-            CredentialSubject.serializer(),
-            """{"name":"Anon"}""",
-        )
+        val decoded =
+            json.decodeFromString(
+                CredentialSubject.serializer(),
+                """{"name":"Anon"}""",
+            )
 
         assertNull(decoded.id)
         assertEquals("Anon", (decoded.claims["name"] as JsonPrimitive).content)
@@ -114,13 +120,15 @@ class CredentialSubjectSerializerTest {
 
     @Test
     fun `claim literally named id is dropped to avoid collision with subject id`() {
-        val subject = CredentialSubject(
-            id = Iri("did:example:s"),
-            claims = mapOf(
-                "id" to JsonPrimitive("did:example:bogus"),
-                "name" to JsonPrimitive("Jane"),
-            ),
-        )
+        val subject =
+            CredentialSubject(
+                id = Iri("did:example:s"),
+                claims =
+                    mapOf(
+                        "id" to JsonPrimitive("did:example:bogus"),
+                        "name" to JsonPrimitive("Jane"),
+                    ),
+            )
 
         val obj = json.encodeToJsonElement(subject).jsonObject
 
@@ -142,20 +150,23 @@ class CredentialSubjectSerializerTest {
 
     @Test
     fun `verifiable credential serializes credentialSubject with flattened claims`() {
-        val vc = VerifiableCredential(
-            type = listOf(CredentialType.fromString("VerifiableCredential")),
-            context = listOf("https://www.w3.org/2018/credentials/v1"),
-            issuer = Issuer.IriIssuer(Iri("did:key:issuer")),
-            issuanceDate = Instant.parse("2026-01-01T00:00:00Z"),
-            credentialSubject = CredentialSubject(
-                id = Iri("did:key:holder"),
-                claims = mapOf(
-                    "name" to JsonPrimitive("Jane"),
-                    "degree" to JsonPrimitive("BS"),
-                ),
-            ),
-            proof = null,
-        )
+        val vc =
+            VerifiableCredential(
+                type = listOf(CredentialType.fromString("VerifiableCredential")),
+                context = listOf("https://www.w3.org/2018/credentials/v1"),
+                issuer = Issuer.IriIssuer(Iri("did:key:issuer")),
+                issuanceDate = Instant.parse("2026-01-01T00:00:00Z"),
+                credentialSubject =
+                    CredentialSubject(
+                        id = Iri("did:key:holder"),
+                        claims =
+                            mapOf(
+                                "name" to JsonPrimitive("Jane"),
+                                "degree" to JsonPrimitive("BS"),
+                            ),
+                    ),
+                proof = null,
+            )
 
         val obj = json.encodeToJsonElement(VerifiableCredential.serializer(), vc).jsonObject
         val subject = obj["credentialSubject"] as JsonObject
@@ -168,17 +179,19 @@ class CredentialSubjectSerializerTest {
 
     @Test
     fun `verifiable credential round trips through flattened wire form`() {
-        val vc = VerifiableCredential(
-            type = listOf(CredentialType.fromString("VerifiableCredential")),
-            context = listOf("https://www.w3.org/2018/credentials/v1"),
-            issuer = Issuer.IriIssuer(Iri("did:key:issuer")),
-            issuanceDate = Instant.parse("2026-01-01T00:00:00Z"),
-            credentialSubject = CredentialSubject(
-                id = Iri("did:key:holder"),
-                claims = mapOf("name" to JsonPrimitive("Jane")),
-            ),
-            proof = null,
-        )
+        val vc =
+            VerifiableCredential(
+                type = listOf(CredentialType.fromString("VerifiableCredential")),
+                context = listOf("https://www.w3.org/2018/credentials/v1"),
+                issuer = Issuer.IriIssuer(Iri("did:key:issuer")),
+                issuanceDate = Instant.parse("2026-01-01T00:00:00Z"),
+                credentialSubject =
+                    CredentialSubject(
+                        id = Iri("did:key:holder"),
+                        claims = mapOf("name" to JsonPrimitive("Jane")),
+                    ),
+                proof = null,
+            )
 
         val encoded = json.encodeToString(VerifiableCredential.serializer(), vc)
         val decoded = json.decodeFromString(VerifiableCredential.serializer(), encoded)
@@ -240,10 +253,11 @@ class CredentialSubjectSerializerTest {
 
     @Test
     fun `deserialize treats explicit JSON null id as null id`() {
-        val decoded = json.decodeFromString(
-            CredentialSubject.serializer(),
-            """{"id":null,"name":"Anon"}""",
-        )
+        val decoded =
+            json.decodeFromString(
+                CredentialSubject.serializer(),
+                """{"id":null,"name":"Anon"}""",
+            )
 
         assertNull(decoded.id, "explicit JSON null id must decode to null, not throw")
         assertEquals("Anon", (decoded.claims["name"] as JsonPrimitive).content)
@@ -254,19 +268,23 @@ class CredentialSubjectSerializerTest {
 
     @Test
     fun `serialize flattens structured object and array claims at top level`() {
-        val subject = CredentialSubject(
-            id = Iri("did:example:s"),
-            claims = mapOf(
-                "degree" to buildJsonObject {
-                    put("type", JsonPrimitive("BachelorDegree"))
-                    put("name", JsonPrimitive("BS CS"))
-                },
-                "roles" to buildJsonArray {
-                    add(JsonPrimitive("admin"))
-                    add(JsonPrimitive("user"))
-                },
-            ),
-        )
+        val subject =
+            CredentialSubject(
+                id = Iri("did:example:s"),
+                claims =
+                    mapOf(
+                        "degree" to
+                            buildJsonObject {
+                                put("type", JsonPrimitive("BachelorDegree"))
+                                put("name", JsonPrimitive("BS CS"))
+                            },
+                        "roles" to
+                            buildJsonArray {
+                                add(JsonPrimitive("admin"))
+                                add(JsonPrimitive("user"))
+                            },
+                    ),
+            )
 
         val obj = json.encodeToJsonElement(subject).jsonObject
 
@@ -285,19 +303,23 @@ class CredentialSubjectSerializerTest {
 
     @Test
     fun `round trip preserves structured object and array claims with structural equality`() {
-        val original = CredentialSubject(
-            id = Iri("did:example:s"),
-            claims = mapOf(
-                "degree" to buildJsonObject {
-                    put("type", JsonPrimitive("BachelorDegree"))
-                    put("name", JsonPrimitive("BS CS"))
-                },
-                "roles" to buildJsonArray {
-                    add(JsonPrimitive("admin"))
-                    add(JsonPrimitive("user"))
-                },
-            ),
-        )
+        val original =
+            CredentialSubject(
+                id = Iri("did:example:s"),
+                claims =
+                    mapOf(
+                        "degree" to
+                            buildJsonObject {
+                                put("type", JsonPrimitive("BachelorDegree"))
+                                put("name", JsonPrimitive("BS CS"))
+                            },
+                        "roles" to
+                            buildJsonArray {
+                                add(JsonPrimitive("admin"))
+                                add(JsonPrimitive("user"))
+                            },
+                    ),
+            )
 
         val encoded = json.encodeToString(CredentialSubject.serializer(), original)
         val decoded = json.decodeFromString(CredentialSubject.serializer(), encoded)

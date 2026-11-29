@@ -23,6 +23,7 @@ import org.trustweave.did.model.DidService
 import org.trustweave.did.model.VerificationMethod
 import org.trustweave.did.model.parseServiceTypesFromJson
 import org.trustweave.did.model.serviceEndpointFromJsonElement
+import kotlin.time.Instant
 
 /**
  * Shared conforming consumer for DID document JSON per DID 1.1 §6.2.2.
@@ -171,12 +172,18 @@ object DidDocumentJsonParser {
                 jwk.entries.associate { it.key to convertJsonElement(it.value) }
             }
         val publicKeyMultibase = vmObj["publicKeyMultibase"]?.jsonPrimitive?.content
+        val expires =
+            (vmObj["expires"] as? JsonPrimitive)?.content?.let { runCatching { Instant.parse(it) }.getOrNull() }
+        val revoked =
+            (vmObj["revoked"] as? JsonPrimitive)?.content?.let { runCatching { Instant.parse(it) }.getOrNull() }
         return VerificationMethod(
             id = vmId,
             type = vmType,
             controller = Did(controllerString),
             publicKeyJwk = publicKeyJwk,
             publicKeyMultibase = publicKeyMultibase,
+            expires = expires,
+            revoked = revoked,
         )
     }
 

@@ -20,13 +20,19 @@ sealed class CredentialStatusCheckResult {
     object Valid : CredentialStatusCheckResult()
 
     /** Credential has been revoked. */
-    data class Revoked(val reason: String? = null) : CredentialStatusCheckResult()
+    data class Revoked(
+        val reason: String? = null,
+    ) : CredentialStatusCheckResult()
 
     /** Credential has been suspended (temporary hold). */
-    data class Suspended(val reason: String? = null) : CredentialStatusCheckResult()
+    data class Suspended(
+        val reason: String? = null,
+    ) : CredentialStatusCheckResult()
 
     /** The status check itself failed (network error, malformed list, etc.). */
-    data class CheckFailed(val reason: String) : CredentialStatusCheckResult()
+    data class CheckFailed(
+        val reason: String,
+    ) : CredentialStatusCheckResult()
 
     /** Credential has no credentialStatus field — no status to check. */
     object NoStatus : CredentialStatusCheckResult()

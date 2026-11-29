@@ -10,7 +10,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import org.slf4j.LoggerFactory
 import org.trustweave.core.identifiers.Iri
@@ -28,6 +27,7 @@ import org.trustweave.credential.model.vc.CredentialProof
 import org.trustweave.credential.model.vc.Issuer
 import org.trustweave.credential.model.vc.VerifiableCredential
 import org.trustweave.credential.model.vc.VerifiablePresentation
+import org.trustweave.credential.model.vc.W3cJsonCodec
 import org.trustweave.credential.proof.KMS_KEY_ID_OPTION
 import org.trustweave.credential.proof.ProofPurpose
 import org.trustweave.credential.requests.IssuanceRequest
@@ -157,7 +157,7 @@ internal class VcLdProofEngine(
         // Resolve the credential's @context: contexts declared by the request are preserved
         // (claim terms must be defined or canonicalization fails closed), the proof-suite
         // context is appended only if absent.
-        val contexts = JsonLdDocumentBuilder.resolveContexts(request, proofSuiteContext)
+        val contexts = JsonLdDocumentBuilder.resolveContexts(request, proofSuiteContext, defaultToVc2 = true)
 
         // Build VC document for canonicalization (must use same ID that will be in the credential object)
         val vcDocument = JsonLdDocumentBuilder.build(request, credentialId.value, contexts)
@@ -256,10 +256,22 @@ internal class VcLdProofEngine(
             credentialSubject = request.credentialSubject,
             expirationDate = if (isVc2) null else request.validUntil,
             validUntil = if (isVc2) request.validUntil else null,
+            name = request.name,
+            description = request.description,
             credentialStatus = request.credentialStatus,
             credentialSchema = request.credentialSchema,
             evidence = request.evidence,
+            termsOfUse = request.termsOfUse,
+            refreshService = request.refreshService,
             proof = linkedDataProof,
+            additionalSubjects = request.additionalSubjects,
+            additionalStatuses = request.additionalStatuses,
+            additionalSchemas = request.additionalSchemas,
+            localizedName = request.localizedName,
+            localizedDescription = request.localizedDescription,
+            relatedResource = request.relatedResource,
+            renderMethod = request.renderMethod,
+            confidenceMethod = request.confidenceMethod,
         )
     }
 
@@ -657,13 +669,7 @@ internal class VcLdProofEngine(
                 proof = null,
             )
 
-        val vpFullJson = vpJson.encodeToJsonElement(VerifiablePresentation.serializer(), unsignedPresentation).jsonObject
-        val vpDocument =
-            buildJsonObject {
-                vpFullJson.entries.forEach { (k, v) ->
-                    if (k != "proof") put(k, v)
-                }
-            }
+        val vpDocument = W3cJsonCodec.toW3cJson(unsignedPresentation, includeProof = false)
 
         val canonicalVp = withContext(Dispatchers.IO) { canonicalizationPort.canonicalize(vpDocument) }
         val proofCreated = Clock.System.now()

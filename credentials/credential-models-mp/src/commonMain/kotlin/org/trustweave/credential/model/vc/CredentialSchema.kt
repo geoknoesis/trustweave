@@ -1,7 +1,7 @@
 package org.trustweave.credential.model.vc
 
-import org.trustweave.credential.identifiers.SchemaId
 import kotlinx.serialization.Serializable
+import org.trustweave.credential.identifiers.SchemaId
 
 /**
  * VC Credential Schema - schema reference for validation.
@@ -20,6 +20,5 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class CredentialSchema(
     val id: SchemaId,
-    val type: String  // e.g., "JsonSchemaValidator2018", "ShaclValidator2020"
+    val type: String, // e.g., "JsonSchemaValidator2018", "ShaclValidator2020"
 )
-

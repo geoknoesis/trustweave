@@ -3,7 +3,6 @@ package org.trustweave.credential.exchange.options
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
 /**
@@ -35,30 +34,27 @@ data class ExchangeOptions(
      * Operation timeout.
      */
     val timeoutMillis: Long? = null,
-
     /**
      * Whether to require acknowledgment.
      */
     val requiresAck: Boolean = false,
-
     /**
      * Thread ID for message threading.
      */
     val threadId: String? = null,
-
     /**
      * Protocol-specific metadata.
      *
      * Protocols can store their specific options here (e.g., goalCode for DIDComm,
      * scopes for OIDC4VCI). Access via extension functions in protocol plugins.
      */
-    val metadata: Map<String, JsonElement> = emptyMap()
+    val metadata: Map<String, JsonElement> = emptyMap(),
 ) {
     /**
      * Get metadata as JsonObject.
      */
-    fun metadataAsJsonObject(): JsonObject {
-        return if (metadata.isEmpty()) {
+    fun metadataAsJsonObject(): JsonObject =
+        if (metadata.isEmpty()) {
             JsonObject(emptyMap())
         } else {
             buildJsonObject {
@@ -67,7 +63,6 @@ data class ExchangeOptions(
                 }
             }
         }
-    }
 
     /**
      * Get a metadata value by key.
@@ -101,8 +96,7 @@ data class ExchangeOptions(
         /**
          * Create from metadata map.
          */
-        fun fromMetadata(metadata: Map<String, JsonElement>): ExchangeOptions =
-            ExchangeOptions(metadata = metadata)
+        fun fromMetadata(metadata: Map<String, JsonElement>): ExchangeOptions = ExchangeOptions(metadata = metadata)
     }
 
     /**
@@ -157,7 +151,10 @@ data class ExchangeOptions(
         /**
          * Add metadata entry.
          */
-        fun addMetadata(key: String, value: JsonElement): Builder {
+        fun addMetadata(
+            key: String,
+            value: JsonElement,
+        ): Builder {
             this.metadata[key] = value
             return this
         }
@@ -165,7 +162,10 @@ data class ExchangeOptions(
         /**
          * Add metadata entry as string.
          */
-        fun addMetadata(key: String, value: String): Builder {
+        fun addMetadata(
+            key: String,
+            value: String,
+        ): Builder {
             this.metadata[key] = kotlinx.serialization.json.JsonPrimitive(value)
             return this
         }
@@ -173,7 +173,10 @@ data class ExchangeOptions(
         /**
          * Add metadata entry as number.
          */
-        fun addMetadata(key: String, value: Number): Builder {
+        fun addMetadata(
+            key: String,
+            value: Number,
+        ): Builder {
             this.metadata[key] = kotlinx.serialization.json.JsonPrimitive(value)
             return this
         }
@@ -181,7 +184,10 @@ data class ExchangeOptions(
         /**
          * Add metadata entry as boolean.
          */
-        fun addMetadata(key: String, value: Boolean): Builder {
+        fun addMetadata(
+            key: String,
+            value: Boolean,
+        ): Builder {
             this.metadata[key] = kotlinx.serialization.json.JsonPrimitive(value)
             return this
         }
@@ -197,23 +203,23 @@ data class ExchangeOptions(
         /**
          * Build the ExchangeOptions instance.
          */
-        fun build(): ExchangeOptions = ExchangeOptions(
-            timeoutMillis = timeoutMillis,
-            requiresAck = requiresAck,
-            threadId = threadId,
-            metadata = metadata.toMap()
-        )
+        fun build(): ExchangeOptions =
+            ExchangeOptions(
+                timeoutMillis = timeoutMillis,
+                requiresAck = requiresAck,
+                threadId = threadId,
+                metadata = metadata.toMap(),
+            )
     }
 }
 
 /**
  * Extension function to merge options.
  */
-fun ExchangeOptions.merge(other: ExchangeOptions): ExchangeOptions {
-    return ExchangeOptions(
+fun ExchangeOptions.merge(other: ExchangeOptions): ExchangeOptions =
+    ExchangeOptions(
         timeoutMillis = other.timeoutMillis ?: this.timeoutMillis,
         requiresAck = other.requiresAck || this.requiresAck,
         threadId = other.threadId ?: this.threadId,
-        metadata = (this.metadata + other.metadata).toMap()
+        metadata = (this.metadata + other.metadata).toMap(),
     )
-}

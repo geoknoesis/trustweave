@@ -34,6 +34,6 @@ interface CredentialExchangeProtocolProvider {
      */
     fun create(
         protocolName: String,
-        options: Map<String, Any?> = emptyMap()
+        options: Map<String, Any?> = emptyMap(),
     ): CredentialExchangeProtocol?
 }

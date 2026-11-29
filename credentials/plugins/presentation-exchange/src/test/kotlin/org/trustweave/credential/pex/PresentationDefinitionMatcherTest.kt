@@ -20,48 +20,58 @@ import kotlin.test.assertTrue
 import kotlin.time.Clock
 
 class PresentationDefinitionMatcherTest {
-
     // -------------------------------------------------------------------------
     // JSON serialization round-trip
     // -------------------------------------------------------------------------
 
     @Test
     fun `PresentationDefinition serializes and deserializes to JSON`() {
-        val definition = PresentationDefinition(
-            id = "pd-test-001",
-            name = "Test Definition",
-            purpose = "Verify identity",
-            inputDescriptors = listOf(
-                InputDescriptor(
-                    id = "id-edu",
-                    name = "Education Credential",
-                    constraints = Constraints(
-                        fields = listOf(
-                            Field(
-                                path = listOf("$.type"),
-                                filter = buildJsonObject {
-                                    put("type", "string")
-                                    put("const", "EducationCredential")
-                                },
-                            )
-                        )
-                    )
-                )
-            ),
-            format = Format(
-                jwtVc = AlgorithmConstraint(alg = listOf("EdDSA", "ES256")),
-                ldpVc = ProofTypeConstraint(proofType = listOf("Ed25519Signature2020")),
-            ),
-            submissionRequirements = listOf(
-                SubmissionRequirement(
-                    rule = SubmissionRule.PICK,
-                    from = "A",
-                    count = 1,
-                )
+        val definition =
+            PresentationDefinition(
+                id = "pd-test-001",
+                name = "Test Definition",
+                purpose = "Verify identity",
+                inputDescriptors =
+                    listOf(
+                        InputDescriptor(
+                            id = "id-edu",
+                            name = "Education Credential",
+                            constraints =
+                                Constraints(
+                                    fields =
+                                        listOf(
+                                            Field(
+                                                path = listOf("$.type"),
+                                                filter =
+                                                    buildJsonObject {
+                                                        put("type", "string")
+                                                        put("const", "EducationCredential")
+                                                    },
+                                            ),
+                                        ),
+                                ),
+                        ),
+                    ),
+                format =
+                    Format(
+                        jwtVc = AlgorithmConstraint(alg = listOf("EdDSA", "ES256")),
+                        ldpVc = ProofTypeConstraint(proofType = listOf("Ed25519Signature2020")),
+                    ),
+                submissionRequirements =
+                    listOf(
+                        SubmissionRequirement(
+                            rule = SubmissionRule.PICK,
+                            from = "A",
+                            count = 1,
+                        ),
+                    ),
             )
-        )
 
-        val json = Json { prettyPrint = false; encodeDefaults = false }
+        val json =
+            Json {
+                prettyPrint = false
+                encodeDefaults = false
+            }
         val encoded = json.encodeToString(PresentationDefinition.serializer(), definition)
         val decoded = json.decodeFromString(PresentationDefinition.serializer(), encoded)
 
@@ -72,22 +82,25 @@ class PresentationDefinitionMatcherTest {
 
     @Test
     fun `PresentationSubmission serializes and deserializes to JSON`() {
-        val submission = PresentationSubmission(
-            id = "sub-001",
-            definitionId = "pd-001",
-            descriptorMap = listOf(
-                DescriptorMap(
-                    id = "id-edu",
-                    format = "ldp_vc",
-                    path = "$.verifiableCredential[0]",
-                    pathNested = DescriptorMap(
-                        id = "id-inner",
-                        format = "jwt_vc",
-                        path = "$.vc",
-                    )
-                )
+        val submission =
+            PresentationSubmission(
+                id = "sub-001",
+                definitionId = "pd-001",
+                descriptorMap =
+                    listOf(
+                        DescriptorMap(
+                            id = "id-edu",
+                            format = "ldp_vc",
+                            path = "$.verifiableCredential[0]",
+                            pathNested =
+                                DescriptorMap(
+                                    id = "id-inner",
+                                    format = "jwt_vc",
+                                    path = "$.vc",
+                                ),
+                        ),
+                    ),
             )
-        )
 
         val json = Json { encodeDefaults = false }
         val encoded = json.encodeToString(PresentationSubmission.serializer(), submission)
@@ -101,12 +114,13 @@ class PresentationDefinitionMatcherTest {
 
     @Test
     fun `Format serializes with correct snake_case field names`() {
-        val format = Format(
-            jwtVc = AlgorithmConstraint(listOf("EdDSA")),
-            jwtVp = AlgorithmConstraint(listOf("ES256")),
-            sdJwtVc = AlgorithmConstraint(listOf("ES256")),
-            msoMdoc = AlgorithmConstraint(listOf("ES256")),
-        )
+        val format =
+            Format(
+                jwtVc = AlgorithmConstraint(listOf("EdDSA")),
+                jwtVp = AlgorithmConstraint(listOf("ES256")),
+                sdJwtVc = AlgorithmConstraint(listOf("ES256")),
+                msoMdoc = AlgorithmConstraint(listOf("ES256")),
+            )
         val json = Json { encodeDefaults = false }
         val encoded = json.encodeToString(Format.serializer(), format)
 
@@ -187,14 +201,16 @@ class PresentationDefinitionMatcherTest {
 
     @Test
     fun `match returns all credentials when descriptor has no constraints`() {
-        val definition = PresentationDefinition(
-            id = "pd-open",
-            inputDescriptors = listOf(InputDescriptor(id = "id-any"))
-        )
-        val credentials = listOf(
-            makeCredential("EducationCredential"),
-            makeCredential("EmploymentCredential"),
-        )
+        val definition =
+            PresentationDefinition(
+                id = "pd-open",
+                inputDescriptors = listOf(InputDescriptor(id = "id-any")),
+            )
+        val credentials =
+            listOf(
+                makeCredential("EducationCredential"),
+                makeCredential("EmploymentCredential"),
+            )
 
         val result = PresentationDefinitionMatcher.match(definition, credentials)
 
@@ -204,15 +220,17 @@ class PresentationDefinitionMatcherTest {
 
     @Test
     fun `match returns all credentials when descriptor constraints have no fields`() {
-        val definition = PresentationDefinition(
-            id = "pd-empty-fields",
-            inputDescriptors = listOf(
-                InputDescriptor(
-                    id = "id-empty",
-                    constraints = Constraints(fields = emptyList())
-                )
+        val definition =
+            PresentationDefinition(
+                id = "pd-empty-fields",
+                inputDescriptors =
+                    listOf(
+                        InputDescriptor(
+                            id = "id-empty",
+                            constraints = Constraints(fields = emptyList()),
+                        ),
+                    ),
             )
-        )
         val credentials = listOf(makeCredential("EducationCredential"))
 
         val result = PresentationDefinitionMatcher.match(definition, credentials)
@@ -226,29 +244,35 @@ class PresentationDefinitionMatcherTest {
 
     @Test
     fun `match filters credentials by type const filter`() {
-        val definition = PresentationDefinition(
-            id = "pd-edu",
-            inputDescriptors = listOf(
-                InputDescriptor(
-                    id = "id-edu",
-                    constraints = Constraints(
-                        fields = listOf(
-                            Field(
-                                path = listOf("$.type"),
-                                filter = buildJsonObject {
-                                    put("type", "string")
-                                    put("const", "EducationCredential")
-                                },
-                            )
-                        )
-                    )
-                )
+        val definition =
+            PresentationDefinition(
+                id = "pd-edu",
+                inputDescriptors =
+                    listOf(
+                        InputDescriptor(
+                            id = "id-edu",
+                            constraints =
+                                Constraints(
+                                    fields =
+                                        listOf(
+                                            Field(
+                                                path = listOf("$.type"),
+                                                filter =
+                                                    buildJsonObject {
+                                                        put("type", "string")
+                                                        put("const", "EducationCredential")
+                                                    },
+                                            ),
+                                        ),
+                                ),
+                        ),
+                    ),
             )
-        )
-        val credentials = listOf(
-            makeCredential("EducationCredential"),
-            makeCredential("EmploymentCredential"),
-        )
+        val credentials =
+            listOf(
+                makeCredential("EducationCredential"),
+                makeCredential("EmploymentCredential"),
+            )
 
         val result = PresentationDefinitionMatcher.match(definition, credentials)
 
@@ -260,22 +284,26 @@ class PresentationDefinitionMatcherTest {
 
     @Test
     fun `match returns empty list when no credentials satisfy type const filter`() {
-        val definition = PresentationDefinition(
-            id = "pd-degree",
-            inputDescriptors = listOf(
-                InputDescriptor(
-                    id = "id-degree",
-                    constraints = Constraints(
-                        fields = listOf(
-                            Field(
-                                path = listOf("$.type"),
-                                filter = buildJsonObject { put("const", "DegreeCredential") },
-                            )
-                        )
-                    )
-                )
+        val definition =
+            PresentationDefinition(
+                id = "pd-degree",
+                inputDescriptors =
+                    listOf(
+                        InputDescriptor(
+                            id = "id-degree",
+                            constraints =
+                                Constraints(
+                                    fields =
+                                        listOf(
+                                            Field(
+                                                path = listOf("$.type"),
+                                                filter = buildJsonObject { put("const", "DegreeCredential") },
+                                            ),
+                                        ),
+                                ),
+                        ),
+                    ),
             )
-        )
         val credentials = listOf(makeCredential("EducationCredential"))
 
         val result = PresentationDefinitionMatcher.match(definition, credentials)
@@ -289,32 +317,38 @@ class PresentationDefinitionMatcherTest {
 
     @Test
     fun `match filters credentials by type enum filter`() {
-        val definition = PresentationDefinition(
-            id = "pd-enum",
-            inputDescriptors = listOf(
-                InputDescriptor(
-                    id = "id-enum",
-                    constraints = Constraints(
-                        fields = listOf(
-                            Field(
-                                path = listOf("$.type"),
-                                filter = buildJsonObject {
-                                    put("type", "string")
-                                    putJsonArray("enum") {
-                                        add(kotlinx.serialization.json.JsonPrimitive("EducationCredential"))
-                                        add(kotlinx.serialization.json.JsonPrimitive("DegreeCredential"))
-                                    }
-                                },
-                            )
-                        )
-                    )
-                )
+        val definition =
+            PresentationDefinition(
+                id = "pd-enum",
+                inputDescriptors =
+                    listOf(
+                        InputDescriptor(
+                            id = "id-enum",
+                            constraints =
+                                Constraints(
+                                    fields =
+                                        listOf(
+                                            Field(
+                                                path = listOf("$.type"),
+                                                filter =
+                                                    buildJsonObject {
+                                                        put("type", "string")
+                                                        putJsonArray("enum") {
+                                                            add(kotlinx.serialization.json.JsonPrimitive("EducationCredential"))
+                                                            add(kotlinx.serialization.json.JsonPrimitive("DegreeCredential"))
+                                                        }
+                                                    },
+                                            ),
+                                        ),
+                                ),
+                        ),
+                    ),
             )
-        )
-        val credentials = listOf(
-            makeCredential("EducationCredential"),
-            makeCredential("EmploymentCredential"),
-        )
+        val credentials =
+            listOf(
+                makeCredential("EducationCredential"),
+                makeCredential("EmploymentCredential"),
+            )
 
         val result = PresentationDefinitionMatcher.match(definition, credentials)
 
@@ -330,23 +364,27 @@ class PresentationDefinitionMatcherTest {
 
     @Test
     fun `match ignores optional fields during filtering`() {
-        val definition = PresentationDefinition(
-            id = "pd-optional",
-            inputDescriptors = listOf(
-                InputDescriptor(
-                    id = "id-opt",
-                    constraints = Constraints(
-                        fields = listOf(
-                            Field(
-                                path = listOf("$.type"),
-                                filter = buildJsonObject { put("const", "DegreeCredential") },
-                                optional = true,
-                            )
-                        )
-                    )
-                )
+        val definition =
+            PresentationDefinition(
+                id = "pd-optional",
+                inputDescriptors =
+                    listOf(
+                        InputDescriptor(
+                            id = "id-opt",
+                            constraints =
+                                Constraints(
+                                    fields =
+                                        listOf(
+                                            Field(
+                                                path = listOf("$.type"),
+                                                filter = buildJsonObject { put("const", "DegreeCredential") },
+                                                optional = true,
+                                            ),
+                                        ),
+                                ),
+                        ),
+                    ),
             )
-        )
         val credentials = listOf(makeCredential("EducationCredential"))
 
         val result = PresentationDefinitionMatcher.match(definition, credentials)
@@ -361,18 +399,21 @@ class PresentationDefinitionMatcherTest {
 
     @Test
     fun `buildSubmission produces correct submission for matched credentials`() {
-        val definition = PresentationDefinition(
-            id = "pd-sub",
-            inputDescriptors = listOf(
-                InputDescriptor(id = "id-a"),
-                InputDescriptor(id = "id-b"),
+        val definition =
+            PresentationDefinition(
+                id = "pd-sub",
+                inputDescriptors =
+                    listOf(
+                        InputDescriptor(id = "id-a"),
+                        InputDescriptor(id = "id-b"),
+                    ),
             )
-        )
         val credentials = listOf(makeCredential("EducationCredential"))
-        val matches = mapOf(
-            "id-a" to credentials,
-            "id-b" to emptyList(),
-        )
+        val matches =
+            mapOf(
+                "id-a" to credentials,
+                "id-b" to emptyList(),
+            )
 
         val submission = PresentationDefinitionMatcher.buildSubmission(definition, matches)
 
@@ -385,30 +426,33 @@ class PresentationDefinitionMatcherTest {
 
     @Test
     fun `buildSubmission maps each proof type to its OID4VP format identifier`() {
-        val definition = PresentationDefinition(
-            id = "pd-formats",
-            inputDescriptors = listOf(InputDescriptor(id = "id-fmt")),
-        )
-        val expectedFormatByProof = mapOf<CredentialProof?, String>(
-            null to "ldp_vc",
-            CredentialProof.LinkedDataProof(
-                type = "Ed25519Signature2020",
-                created = Clock.System.now(),
-                verificationMethod = "did:example:issuer#key-1",
-                proofPurpose = "assertionMethod",
-                proofValue = "zSignature",
-            ) to "ldp_vc",
-            CredentialProof.JwtProof(jwt = "eyJhbGciOiJFZERTQSJ9.e30.sig") to "jwt_vc_json",
-            CredentialProof.SdJwtVcProof(sdJwtVc = "eyJhbGciOiJFUzI1NiJ9.e30.sig~") to "vc+sd-jwt",
-            CredentialProof.MdocProof(deviceResponse = byteArrayOf(1, 2, 3), docType = "org.iso.18013.5.1.mDL") to "mso_mdoc",
-        )
+        val definition =
+            PresentationDefinition(
+                id = "pd-formats",
+                inputDescriptors = listOf(InputDescriptor(id = "id-fmt")),
+            )
+        val expectedFormatByProof =
+            mapOf<CredentialProof?, String>(
+                null to "ldp_vc",
+                CredentialProof.LinkedDataProof(
+                    type = "Ed25519Signature2020",
+                    created = Clock.System.now(),
+                    verificationMethod = "did:example:issuer#key-1",
+                    proofPurpose = "assertionMethod",
+                    proofValue = "zSignature",
+                ) to "ldp_vc",
+                CredentialProof.JwtProof(jwt = "eyJhbGciOiJFZERTQSJ9.e30.sig") to "jwt_vc_json",
+                CredentialProof.SdJwtVcProof(sdJwtVc = "eyJhbGciOiJFUzI1NiJ9.e30.sig~") to "vc+sd-jwt",
+                CredentialProof.MdocProof(deviceResponse = byteArrayOf(1, 2, 3), docType = "org.iso.18013.5.1.mDL") to "mso_mdoc",
+            )
 
         expectedFormatByProof.forEach { (proof, expectedFormat) ->
             val credential = makeCredential("EducationCredential").copy(proof = proof)
-            val submission = PresentationDefinitionMatcher.buildSubmission(
-                definition,
-                mapOf("id-fmt" to listOf(credential)),
-            )
+            val submission =
+                PresentationDefinitionMatcher.buildSubmission(
+                    definition,
+                    mapOf("id-fmt" to listOf(credential)),
+                )
             assertEquals(
                 expectedFormat,
                 submission.descriptorMap.single().format,
@@ -419,10 +463,11 @@ class PresentationDefinitionMatcherTest {
 
     @Test
     fun `buildSubmission has a unique non-empty id`() {
-        val definition = PresentationDefinition(
-            id = "pd-id",
-            inputDescriptors = listOf(InputDescriptor(id = "id-x"))
-        )
+        val definition =
+            PresentationDefinition(
+                id = "pd-id",
+                inputDescriptors = listOf(InputDescriptor(id = "id-x")),
+            )
         val matches = mapOf("id-x" to listOf(makeCredential("EducationCredential")))
 
         val s1 = PresentationDefinitionMatcher.buildSubmission(definition, matches)
@@ -439,88 +484,112 @@ class PresentationDefinitionMatcherTest {
 
     @Test
     fun `match evaluates credentialSubject id path`() {
-        val definition = PresentationDefinition(
-            id = "pd-subject",
-            inputDescriptors = listOf(
-                InputDescriptor(
-                    id = "id-subject",
-                    constraints = Constraints(
-                        fields = listOf(
-                            Field(
-                                path = listOf("$.credentialSubject.id"),
-                                filter = buildJsonObject {
-                                    put("type", "string")
-                                    put("const", "did:example:alice")
-                                },
-                            )
-                        )
-                    )
-                )
+        val definition =
+            PresentationDefinition(
+                id = "pd-subject",
+                inputDescriptors =
+                    listOf(
+                        InputDescriptor(
+                            id = "id-subject",
+                            constraints =
+                                Constraints(
+                                    fields =
+                                        listOf(
+                                            Field(
+                                                path = listOf("$.credentialSubject.id"),
+                                                filter =
+                                                    buildJsonObject {
+                                                        put("type", "string")
+                                                        put("const", "did:example:alice")
+                                                    },
+                                            ),
+                                        ),
+                                ),
+                        ),
+                    ),
             )
-        )
         val alice = makeCredentialWithSubject("did:example:alice", "EducationCredential")
         val bob = makeCredentialWithSubject("did:example:bob", "EducationCredential")
 
         val result = PresentationDefinitionMatcher.match(definition, listOf(alice, bob))
 
         assertEquals(1, result["id-subject"]?.size)
-        assertEquals("did:example:alice", result["id-subject"]!!.first().credentialSubject.id!!.value)
+        assertEquals(
+            "did:example:alice",
+            result["id-subject"]!!
+                .first()
+                .credentialSubject.id!!
+                .value,
+        )
     }
 
     @Test
     fun `match evaluates credentialSubject claim path with string filter`() {
-        val definition = PresentationDefinition(
-            id = "pd-claim",
-            inputDescriptors = listOf(
-                InputDescriptor(
-                    id = "id-claim",
-                    constraints = Constraints(
-                        fields = listOf(
-                            Field(
-                                path = listOf("$.credentialSubject.degree"),
-                                filter = buildJsonObject {
-                                    put("type", "string")
-                                    put("const", "Bachelor")
-                                },
-                            )
-                        )
-                    )
-                )
+        val definition =
+            PresentationDefinition(
+                id = "pd-claim",
+                inputDescriptors =
+                    listOf(
+                        InputDescriptor(
+                            id = "id-claim",
+                            constraints =
+                                Constraints(
+                                    fields =
+                                        listOf(
+                                            Field(
+                                                path = listOf("$.credentialSubject.degree"),
+                                                filter =
+                                                    buildJsonObject {
+                                                        put("type", "string")
+                                                        put("const", "Bachelor")
+                                                    },
+                                            ),
+                                        ),
+                                ),
+                        ),
+                    ),
             )
-        )
         val bachelor = makeCredentialWithClaims("EducationCredential", mapOf("degree" to JsonPrimitive("Bachelor")))
         val master = makeCredentialWithClaims("EducationCredential", mapOf("degree" to JsonPrimitive("Master")))
 
         val result = PresentationDefinitionMatcher.match(definition, listOf(bachelor, master))
 
         assertEquals(1, result["id-claim"]?.size)
-        assertEquals("Bachelor", result["id-claim"]!!.first().credentialSubject.claims["degree"]?.let {
-            (it as? JsonPrimitive)?.content
-        })
+        assertEquals(
+            "Bachelor",
+            result["id-claim"]!!.first().credentialSubject.claims["degree"]?.let {
+                (it as? JsonPrimitive)?.content
+            },
+        )
     }
 
     @Test
     fun `match evaluates numeric range filter`() {
-        val definition = PresentationDefinition(
-            id = "pd-age",
-            inputDescriptors = listOf(
-                InputDescriptor(
-                    id = "id-age",
-                    constraints = Constraints(
-                        fields = listOf(
-                            Field(
-                                path = listOf("$.credentialSubject.age"),
-                                filter = buildJsonObject {
-                                    put("type", "number")
-                                    put("minimum", 18)
-                                    put("maximum", 65)
-                                },
-                            )
-                        )
-                    )
-                )
+        val definition =
+            PresentationDefinition(
+                id = "pd-age",
+                inputDescriptors =
+                    listOf(
+                        InputDescriptor(
+                            id = "id-age",
+                            constraints =
+                                Constraints(
+                                    fields =
+                                        listOf(
+                                            Field(
+                                                path = listOf("$.credentialSubject.age"),
+                                                filter =
+                                                    buildJsonObject {
+                                                        put("type", "number")
+                                                        put("minimum", 18)
+                                                        put("maximum", 65)
+                                                    },
+                                            ),
+                                        ),
+                                ),
+                        ),
+                    ),
             )
-        )
         val adult = makeCredentialWithClaims("IDCredential", mapOf("age" to JsonPrimitive(25)))
         val minor = makeCredentialWithClaims("IDCredential", mapOf("age" to JsonPrimitive(15)))
         val senior = makeCredentialWithClaims("IDCredential", mapOf("age" to JsonPrimitive(70)))
@@ -530,31 +599,36 @@ class PresentationDefinitionMatcherTest {
         assertEquals(1, result["id-age"]?.size)
         assertEquals(
             25L,
-            (result["id-age"]!!.first().credentialSubject.claims["age"] as? JsonPrimitive)?.longOrNull
+            (result["id-age"]!!.first().credentialSubject.claims["age"] as? JsonPrimitive)?.longOrNull,
         )
     }
 
     @Test
     fun `match evaluates pattern filter on string claim`() {
-        val definition = PresentationDefinition(
-            id = "pd-pattern",
-            inputDescriptors = listOf(
-                InputDescriptor(
-                    id = "id-pattern",
-                    constraints = Constraints(
-                        fields = listOf(
-                            Field(
-                                path = listOf("$.credentialSubject.email"),
-                                filter = buildJsonObject {
-                                    put("type", "string")
-                                    put("pattern", "^[^@]+@example\\.com$")
-                                },
-                            )
-                        )
-                    )
-                )
+        val definition =
+            PresentationDefinition(
+                id = "pd-pattern",
+                inputDescriptors =
+                    listOf(
+                        InputDescriptor(
+                            id = "id-pattern",
+                            constraints =
+                                Constraints(
+                                    fields =
+                                        listOf(
+                                            Field(
+                                                path = listOf("$.credentialSubject.email"),
+                                                filter =
+                                                    buildJsonObject {
+                                                        put("type", "string")
+                                                        put("pattern", "^[^@]+@example\\.com$")
+                                                    },
+                                            ),
+                                        ),
+                                ),
+                        ),
+                    ),
             )
-        )
         val matching = makeCredentialWithClaims("ContactCredential", mapOf("email" to JsonPrimitive("alice@example.com")))
         val nonMatching = makeCredentialWithClaims("ContactCredential", mapOf("email" to JsonPrimitive("alice@other.com")))
 
@@ -565,21 +639,25 @@ class PresentationDefinitionMatcherTest {
 
     @Test
     fun `match returns no match when required path is absent from credential`() {
-        val definition = PresentationDefinition(
-            id = "pd-missing",
-            inputDescriptors = listOf(
-                InputDescriptor(
-                    id = "id-missing",
-                    constraints = Constraints(
-                        fields = listOf(
-                            Field(
-                                path = listOf("$.credentialSubject.nonExistentField"),
-                            )
-                        )
-                    )
-                )
+        val definition =
+            PresentationDefinition(
+                id = "pd-missing",
+                inputDescriptors =
+                    listOf(
+                        InputDescriptor(
+                            id = "id-missing",
+                            constraints =
+                                Constraints(
+                                    fields =
+                                        listOf(
+                                            Field(
+                                                path = listOf("$.credentialSubject.nonExistentField"),
+                                            ),
+                                        ),
+                                ),
+                        ),
+                    ),
             )
-        )
         val credential = makeCredential("EducationCredential")
 
         val result = PresentationDefinitionMatcher.match(definition, listOf(credential))
@@ -589,21 +667,25 @@ class PresentationDefinitionMatcherTest {
 
     @Test
     fun `match uses first resolved path from multiple alternatives`() {
-        val definition = PresentationDefinition(
-            id = "pd-alt",
-            inputDescriptors = listOf(
-                InputDescriptor(
-                    id = "id-alt",
-                    constraints = Constraints(
-                        fields = listOf(
-                            Field(
-                                path = listOf("$.credentialSubject.licenseNumber", "$.credentialSubject.id"),
-                            )
-                        )
-                    )
-                )
+        val definition =
+            PresentationDefinition(
+                id = "pd-alt",
+                inputDescriptors =
+                    listOf(
+                        InputDescriptor(
+                            id = "id-alt",
+                            constraints =
+                                Constraints(
+                                    fields =
+                                        listOf(
+                                            Field(
+                                                path = listOf("$.credentialSubject.licenseNumber", "$.credentialSubject.id"),
+                                            ),
+                                        ),
+                                ),
+                        ),
+                    ),
             )
-        )
         // This credential has no licenseNumber but has id — second path resolves
         val credential = makeCredential("DriverLicenseCredential")
 
@@ -614,10 +696,11 @@ class PresentationDefinitionMatcherTest {
 
     @Test
     fun `vcToDocument produces traversable document`() {
-        val vc = makeCredentialWithClaims(
-            "EmploymentCredential",
-            mapOf("jobTitle" to JsonPrimitive("Engineer"), "yearsExperience" to JsonPrimitive(5))
-        )
+        val vc =
+            makeCredentialWithClaims(
+                "EmploymentCredential",
+                mapOf("jobTitle" to JsonPrimitive("Engineer"), "yearsExperience" to JsonPrimitive(5)),
+            )
         val doc = PresentationDefinitionMatcher.vcToDocument(vc)
 
         val types = doc["type"] as? List<*>
@@ -638,22 +721,27 @@ class PresentationDefinitionMatcherTest {
     private fun makeCredential(vararg types: String): VerifiableCredential =
         VerifiableCredential(
             context = listOf("https://www.w3.org/2018/credentials/v1"),
-            type = buildList {
-                add(CredentialType.VerifiableCredential)
-                types.forEach { add(CredentialType.fromString(it)) }
-            },
+            type =
+                buildList {
+                    add(CredentialType.VerifiableCredential)
+                    types.forEach { add(CredentialType.fromString(it)) }
+                },
             issuer = Issuer.from(Iri("did:example:issuer")),
             issuanceDate = Clock.System.now(),
             credentialSubject = CredentialSubject.fromIri("did:example:subject"),
         )
 
-    private fun makeCredentialWithSubject(subjectId: String, vararg types: String): VerifiableCredential =
+    private fun makeCredentialWithSubject(
+        subjectId: String,
+        vararg types: String,
+    ): VerifiableCredential =
         VerifiableCredential(
             context = listOf("https://www.w3.org/2018/credentials/v1"),
-            type = buildList {
-                add(CredentialType.VerifiableCredential)
-                types.forEach { add(CredentialType.fromString(it)) }
-            },
+            type =
+                buildList {
+                    add(CredentialType.VerifiableCredential)
+                    types.forEach { add(CredentialType.fromString(it)) }
+                },
             issuer = Issuer.from(Iri("did:example:issuer")),
             issuanceDate = Clock.System.now(),
             credentialSubject = CredentialSubject.fromIri(subjectId),

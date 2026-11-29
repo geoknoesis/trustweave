@@ -16,5 +16,5 @@ data class ProofEngineCapabilities(
     val zeroKnowledge: Boolean = false,
     val revocation: Boolean = true,
     val presentation: Boolean = true,
-    val predicates: Boolean = false
+    val predicates: Boolean = false,
 )

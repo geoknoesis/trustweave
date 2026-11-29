@@ -2,7 +2,6 @@ package org.trustweave.credential.exchange
 
 import org.trustweave.credential.exchange.capability.ExchangeProtocolCapabilities
 import org.trustweave.credential.exchange.model.ExchangeMessageEnvelope
-import org.trustweave.credential.exchange.model.ExchangeMessageType
 import org.trustweave.credential.exchange.request.ExchangeRequest
 import org.trustweave.credential.exchange.request.ProofExchangeRequest
 import org.trustweave.credential.identifiers.ExchangeProtocolName
@@ -25,7 +24,7 @@ import org.trustweave.credential.model.vc.VerifiablePresentation
  * **Example Implementation:**
  * ```kotlin
  * class DidCommExchangeProtocol : CredentialExchangeProtocol {
-     *     override val protocolName = ExchangeProtocolName.DidComm
+ *     override val protocolName = ExchangeProtocolName.DidComm
  *     override val capabilities = ExchangeProtocolCapabilities(
  *         supportedOperations = setOf(
  *             ExchangeOperation.OFFER_CREDENTIAL,
@@ -65,14 +64,12 @@ interface CredentialExchangeProtocol {
     /**
      * Check if protocol supports an operation.
      */
-    fun supports(operation: ExchangeOperation): Boolean =
-        operation in capabilities.supportedOperations
+    fun supports(operation: ExchangeOperation): Boolean = operation in capabilities.supportedOperations
 
     /**
      * Check if protocol supports a capability.
      */
-    fun supportsCapability(predicate: ExchangeProtocolCapabilities.() -> Boolean): Boolean =
-        predicate(capabilities)
+    fun supportsCapability(predicate: ExchangeProtocolCapabilities.() -> Boolean): Boolean = predicate(capabilities)
 
     /**
      * Offer a credential.
@@ -86,25 +83,24 @@ interface CredentialExchangeProtocol {
      */
     suspend fun request(request: ExchangeRequest.Request): ExchangeMessageEnvelope
 
-        /**
-         * Issue a credential (issuer issues after receiving request).
-         *
-         * Returns the issued VerifiableCredential and an opaque ExchangeMessageEnvelope
-         * containing the protocol-specific issue message.
-         */
-        suspend fun issue(request: ExchangeRequest.Issue): Pair<VerifiableCredential, ExchangeMessageEnvelope>
+    /**
+     * Issue a credential (issuer issues after receiving request).
+     *
+     * Returns the issued VerifiableCredential and an opaque ExchangeMessageEnvelope
+     * containing the protocol-specific issue message.
+     */
+    suspend fun issue(request: ExchangeRequest.Issue): Pair<VerifiableCredential, ExchangeMessageEnvelope>
 
-        /**
-         * Request a proof presentation.
-         */
-        suspend fun requestProof(request: ProofExchangeRequest.Request): ExchangeMessageEnvelope
+    /**
+     * Request a proof presentation.
+     */
+    suspend fun requestProof(request: ProofExchangeRequest.Request): ExchangeMessageEnvelope
 
-        /**
-         * Present a proof (prover presents after receiving request).
-         *
-         * Returns the VerifiablePresentation and an opaque ExchangeMessageEnvelope
-         * containing the protocol-specific presentation message.
-         */
-        suspend fun presentProof(request: ProofExchangeRequest.Presentation): Pair<VerifiablePresentation, ExchangeMessageEnvelope>
+    /**
+     * Present a proof (prover presents after receiving request).
+     *
+     * Returns the VerifiablePresentation and an opaque ExchangeMessageEnvelope
+     * containing the protocol-specific presentation message.
+     */
+    suspend fun presentProof(request: ProofExchangeRequest.Presentation): Pair<VerifiablePresentation, ExchangeMessageEnvelope>
 }
-

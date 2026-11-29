@@ -472,7 +472,7 @@ class Oidc4VpServiceTest {
                 vp["@context"]!!
                     .jsonArray
                     .map { it.jsonPrimitive.content }
-                    .contains("https://www.w3.org/2018/credentials/v1"),
+                    .contains("https://www.w3.org/ns/credentials/v2"),
             )
             assertTrue(
                 vp["type"]!!.jsonArray.map { it.jsonPrimitive.content }.contains("VerifiablePresentation"),
@@ -833,8 +833,12 @@ class Oidc4VpServiceTest {
                                 .keyID(signingKey.keyID)
                                 .build(),
                             claimsBuilder.build(),
-                        ).apply { sign(com.nimbusds.jose.crypto.ECDSASigner(signingKey)) }
-                        .serialize()
+                        ).apply {
+                            sign(
+                                com.nimbusds.jose.crypto
+                                    .ECDSASigner(signingKey),
+                            )
+                        }.serialize()
 
                 mockWebServer.enqueue(
                     MockResponse()

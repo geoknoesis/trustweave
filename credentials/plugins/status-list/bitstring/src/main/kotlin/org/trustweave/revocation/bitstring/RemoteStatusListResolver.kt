@@ -258,8 +258,42 @@ data class RemoteStatusList(
     val purpose: StatusPurpose,
     val sizeBits: Int,
     internal val bits: BitSet,
+    val statusSize: Int = 1,
+    val statusMessages: Map<Int, String> = emptyMap(),
 ) {
-    fun isSet(index: Int): Boolean = bits.get(index)
+    /** Binary-compatible 5-arg constructor from before multi-bit `statusSize` / `statusMessages` existed. */
+    constructor(
+        url: String,
+        issuer: String,
+        purpose: StatusPurpose,
+        sizeBits: Int,
+        bits: BitSet,
+    ) : this(url, issuer, purpose, sizeBits, bits, 1, emptyMap())
+
+    /** Number of status entries addressable in this bitstring (`sizeBits / statusSize`). */
+    val entryCount: Int
+        get() = sizeBits / statusSize
+
+    fun isSet(index: Int): Boolean = readStatusValue(index) != 0
+
+    /** Reads the [statusSize]-bit unsigned status value at [index] (MSB-first per W3C Bitstring Status List v1.0/v1.1). */
+    fun readStatusValue(index: Int): Int {
+        val startBit = index * statusSize
+        var value = 0
+        for (b in 0 until statusSize) {
+            value = (value shl 1) or if (bits.get(startBit + b)) 1 else 0
+        }
+        return value
+    }
+
+    /** Resolves the human/machine-readable status message for [index], if declared. */
+    fun resolveMessage(
+        index: Int,
+        overrideMessages: Map<Int, String> = emptyMap(),
+    ): String? {
+        val code = readStatusValue(index)
+        return overrideMessages[code] ?: statusMessages[code]
+    }
 }
 
 /**
@@ -514,13 +548,14 @@ class RemoteStatusListResolver(
                 }
                 size
             } ?: 1
-        if (statusSize != 1) {
+        if (statusSize !in 1..8) {
             throw failure(
                 "STATUS_LIST_UNSUPPORTED_STATUS_SIZE",
-                "status list $url declares statusSize=$statusSize; only 1-bit status entries (statusSize=1) are supported",
+                "status list $url declares statusSize=$statusSize; supported range is 1..8 bits per entry",
                 url,
             )
         }
+        val statusMessages = parseStatusMessages(claims["statusMessage"])
         val purpose = parsePurpose(claims["statusPurpose"], url)
         val encoded =
             (claims["encodedList"] as? JsonPrimitive)?.takeIf { it.isString }?.content
@@ -534,7 +569,16 @@ class RemoteStatusListResolver(
                 url,
             )
         }
-        val list = RemoteStatusList(url, credential.issuer.id.value, purpose, bytes.size * 8, msbFirstBits(bytes))
+        val list =
+            RemoteStatusList(
+                url = url,
+                issuer = credential.issuer.id.value,
+                purpose = purpose,
+                sizeBits = bytes.size * 8,
+                bits = msbFirstBits(bytes),
+                statusSize = statusSize,
+                statusMessages = statusMessages,
+            )
 
         val ttlMs = (claims["ttl"] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0 }
         val ttl = ttlMs?.let { minOf(cacheTtl, kotlin.time.Duration.parse("${it}ms")) } ?: cacheTtl
@@ -544,6 +588,24 @@ class RemoteStatusListResolver(
         val expiresAt = if (validity != null) minOf(now + ttl, validity) else now + ttl
         cachePut(url, CacheEntry(list, expiresAt))
         return list
+    }
+
+    private fun parseStatusMessages(element: kotlinx.serialization.json.JsonElement?): Map<Int, String> {
+        val arr = element as? JsonArray ?: return emptyMap()
+        val result = LinkedHashMap<Int, String>()
+        for (item in arr) {
+            val obj = item as? kotlinx.serialization.json.JsonObject ?: continue
+            val statusStr = (obj["status"] as? JsonPrimitive)?.content ?: continue
+            val msg = (obj["message"] as? JsonPrimitive)?.content ?: continue
+            val code =
+                if (statusStr.startsWith("0x", ignoreCase = true)) {
+                    statusStr.substring(2).toIntOrNull(16)
+                } else {
+                    statusStr.toIntOrNull()
+                }
+            if (code != null) result[code] = msg
+        }
+        return result
     }
 
     private fun parsePurpose(

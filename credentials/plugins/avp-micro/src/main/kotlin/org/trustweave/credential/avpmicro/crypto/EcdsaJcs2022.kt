@@ -12,6 +12,7 @@ import org.bouncycastle.crypto.params.ECPrivateKeyParameters
 import org.bouncycastle.crypto.signers.ECDSASigner
 import org.bouncycastle.crypto.signers.HMacDSAKCalculator
 import org.bouncycastle.jce.ECNamedCurveTable
+import org.trustweave.core.util.JsonCanonicalization
 import org.trustweave.core.util.decodeBase58
 import org.trustweave.core.util.encodeBase58
 import org.trustweave.kms.util.EcdsaSignatureCodec
@@ -40,7 +41,8 @@ object EcdsaJcs2022 {
     }
 
     private fun hashData(proofConfig: JsonObject, unsecured: JsonObject): ByteArray =
-        sha256(Jcs.canonicalize(proofConfig)) + sha256(Jcs.canonicalize(unsecured))
+        sha256(JsonCanonicalization.canonicalizeBytes(proofConfig)) +
+            sha256(JsonCanonicalization.canonicalizeBytes(unsecured))
 
     /**
      * Produce an `ecdsa-jcs-2022` Data Integrity proof over [document] (any existing `proof`
@@ -100,7 +102,8 @@ object EcdsaJcs2022 {
     /** Verify with an explicitly supplied key. */
     fun verify(document: JsonObject, publicKey: ECPublicKey): Boolean {
         val proof = document["proof"]?.jsonObject ?: return false
-        if (proof["cryptosuite"]?.jsonPrimitive?.content != "ecdsa-jcs-2022") return false
+        val cryptosuite = proof["cryptosuite"]?.jsonPrimitive?.content
+        if (cryptosuite != "ecdsa-jcs-2022" && cryptosuite != "ecdsa-jcs-2019") return false
         val pv = proof["proofValue"]?.jsonPrimitive?.content ?: return false
         if (!pv.startsWith("z")) return false
         val raw = try { pv.substring(1).decodeBase58() } catch (e: Exception) { return false }

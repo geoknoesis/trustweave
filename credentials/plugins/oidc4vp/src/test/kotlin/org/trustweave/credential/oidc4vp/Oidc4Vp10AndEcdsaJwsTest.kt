@@ -14,12 +14,9 @@ import com.nimbusds.jwt.JWTClaimsSet
 import com.nimbusds.jwt.SignedJWT
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
-import org.trustweave.core.identifiers.Iri
 import org.trustweave.core.identifiers.KeyId
 import org.trustweave.core.util.encodeBase58
 import org.trustweave.credential.identifiers.CredentialId
@@ -34,7 +31,6 @@ import org.trustweave.credential.oidc4vp.models.ClientIdScheme
 import org.trustweave.credential.oidc4vp.models.PermissionRequest
 import org.trustweave.credential.oidc4vp.models.PresentableCredential
 import org.trustweave.did.identifiers.Did
-import org.trustweave.did.identifiers.VerificationMethodId
 import org.trustweave.did.model.DidDocument
 import org.trustweave.did.model.VerificationMethod
 import org.trustweave.did.resolver.DidResolutionResult
@@ -234,29 +230,73 @@ class Oidc4Vp10AndEcdsaJwsTest {
                     Pair(
                         VerificationMethod(vmId, "JsonWebKey2020", clientDid, publicKeyJwk = es384Key.toPublicJWK().toJSONObject()),
                         SignedJWT(
-                            JWSHeader.Builder(JWSAlgorithm.ES384).type(JOSEObjectType("oauth-authz-req+jwt")).keyID(vmId.value).build(),
-                            JWTClaimsSet.Builder().claim("client_id", clientDid.value).claim("response_uri", "https://v.example/cb").claim("nonce", "n384").build(),
+                            JWSHeader
+                                .Builder(JWSAlgorithm.ES384)
+                                .type(JOSEObjectType("oauth-authz-req+jwt"))
+                                .keyID(vmId.value)
+                                .build(),
+                            JWTClaimsSet
+                                .Builder()
+                                .claim(
+                                    "client_id",
+                                    clientDid.value,
+                                ).claim("response_uri", "https://v.example/cb")
+                                .claim("nonce", "n384")
+                                .build(),
                         ).apply { sign(ECDSASigner(es384Key)) }.serialize(),
                     ),
                     Pair(
                         VerificationMethod(vmId, "JsonWebKey2020", clientDid, publicKeyJwk = es512Key.toPublicJWK().toJSONObject()),
                         SignedJWT(
-                            JWSHeader.Builder(JWSAlgorithm.ES512).type(JOSEObjectType("oauth-authz-req+jwt")).keyID(vmId.value).build(),
-                            JWTClaimsSet.Builder().claim("client_id", clientDid.value).claim("response_uri", "https://v.example/cb").claim("nonce", "n512").build(),
+                            JWSHeader
+                                .Builder(JWSAlgorithm.ES512)
+                                .type(JOSEObjectType("oauth-authz-req+jwt"))
+                                .keyID(vmId.value)
+                                .build(),
+                            JWTClaimsSet
+                                .Builder()
+                                .claim(
+                                    "client_id",
+                                    clientDid.value,
+                                ).claim("response_uri", "https://v.example/cb")
+                                .claim("nonce", "n512")
+                                .build(),
                         ).apply { sign(ECDSASigner(es512Key)) }.serialize(),
                     ),
                     Pair(
                         VerificationMethod(vmId, "JsonWebKey2020", clientDid, publicKeyJwk = rsaKey.toPublicJWK().toJSONObject()),
                         SignedJWT(
-                            JWSHeader.Builder(JWSAlgorithm.RS256).type(JOSEObjectType("oauth-authz-req+jwt")).keyID(vmId.value).build(),
-                            JWTClaimsSet.Builder().claim("client_id", clientDid.value).claim("response_uri", "https://v.example/cb").claim("nonce", "nrsa").build(),
+                            JWSHeader
+                                .Builder(JWSAlgorithm.RS256)
+                                .type(JOSEObjectType("oauth-authz-req+jwt"))
+                                .keyID(vmId.value)
+                                .build(),
+                            JWTClaimsSet
+                                .Builder()
+                                .claim(
+                                    "client_id",
+                                    clientDid.value,
+                                ).claim("response_uri", "https://v.example/cb")
+                                .claim("nonce", "nrsa")
+                                .build(),
                         ).apply { sign(RSASSASigner(rsaKey)) }.serialize(),
                     ),
                     Pair(
                         VerificationMethod(vmId, "Multikey", clientDid, publicKeyMultibase = multibase),
                         SignedJWT(
-                            JWSHeader.Builder(JWSAlgorithm.ES256).type(JOSEObjectType("oauth-authz-req+jwt")).keyID(vmId.value).build(),
-                            JWTClaimsSet.Builder().claim("client_id", clientDid.value).claim("response_uri", "https://v.example/cb").claim("nonce", "np256mb").build(),
+                            JWSHeader
+                                .Builder(JWSAlgorithm.ES256)
+                                .type(JOSEObjectType("oauth-authz-req+jwt"))
+                                .keyID(vmId.value)
+                                .build(),
+                            JWTClaimsSet
+                                .Builder()
+                                .claim(
+                                    "client_id",
+                                    clientDid.value,
+                                ).claim("response_uri", "https://v.example/cb")
+                                .claim("nonce", "np256mb")
+                                .build(),
                         ).apply { sign(ECDSASigner(p256Key)) }.serialize(),
                     ),
                 )
@@ -345,7 +385,14 @@ class Oidc4Vp10AndEcdsaJwsTest {
                     issuer = Issuer.fromDid(Did("did:key:issuer")),
                     issuanceDate = Clock.System.now(),
                     credentialSubject = CredentialSubject.fromDid(Did("did:key:holder"), mapOf("name" to JsonPrimitive("Alice"))),
-                    proof = CredentialProof.LinkedDataProof("Ed25519Signature2020", Clock.System.now(), "did:key:issuer#1", "assertionMethod", "z123"),
+                    proof =
+                        CredentialProof.LinkedDataProof(
+                            "Ed25519Signature2020",
+                            Clock.System.now(),
+                            "did:key:issuer#1",
+                            "assertionMethod",
+                            "z123",
+                        ),
                 )
             assertFailsWith<Oidc4VpException.HaipViolationException> {
                 haipService.createPermissionResponse(

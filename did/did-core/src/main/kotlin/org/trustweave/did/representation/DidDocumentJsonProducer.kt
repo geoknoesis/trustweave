@@ -15,6 +15,7 @@ import org.trustweave.did.model.DidService
 import org.trustweave.did.model.VerificationMethod
 import org.trustweave.did.model.serviceEndpointToJsonElement
 import org.trustweave.did.model.toServiceTypeJsonElement
+import org.trustweave.did.util.toXmlDateTime
 
 /**
  * Media type for DID documents per DID 1.1 / IANA registration.
@@ -143,6 +144,8 @@ object DidDocumentJsonProducer {
                 put("publicKeyJwk", mapToJsonObject(jwk))
             }
             vm.publicKeyMultibase?.let { put("publicKeyMultibase", JsonPrimitive(it)) }
+            vm.expires?.let { put("expires", JsonPrimitive(it.toXmlDateTime())) }
+            vm.revoked?.let { put("revoked", JsonPrimitive(it.toXmlDateTime())) }
         }
 
     private fun putRelationship(

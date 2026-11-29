@@ -1,8 +1,6 @@
 package org.trustweave.did.resolution
 
 import kotlinx.coroutines.test.runTest
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -215,7 +213,9 @@ class DidUrlDereferencerTest {
 
                     override fun proxy() = Optional.empty<java.net.ProxySelector>()
 
-                    override fun sslContext() = javax.net.ssl.SSLContext.getDefault()
+                    override fun sslContext() =
+                        javax.net.ssl.SSLContext
+                            .getDefault()
 
                     override fun sslParameters() = javax.net.ssl.SSLParameters()
 

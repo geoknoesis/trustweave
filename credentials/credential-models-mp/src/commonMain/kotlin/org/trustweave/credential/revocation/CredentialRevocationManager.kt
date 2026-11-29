@@ -47,7 +47,7 @@ interface CredentialRevocationManager {
      */
     suspend fun findOrCreateStatusList(
         issuerDid: String,
-        purpose: StatusPurpose
+        purpose: StatusPurpose,
     ): StatusListId {
         // Default: reuse the most-recently-updated list for this issuer+purpose, or create one.
         val existing = listStatusLists(issuerDid).filter { it.purpose == purpose }
@@ -68,7 +68,7 @@ interface CredentialRevocationManager {
         issuerDid: String,
         purpose: StatusPurpose,
         size: Int = 131072, // 16KB bitstring
-        customId: String? = null
+        customId: String? = null,
     ): StatusListId
 
     /**
@@ -80,7 +80,7 @@ interface CredentialRevocationManager {
      */
     suspend fun revokeCredential(
         credentialId: String,
-        statusListId: StatusListId
+        statusListId: StatusListId,
     ): Boolean
 
     /**
@@ -92,7 +92,7 @@ interface CredentialRevocationManager {
      */
     suspend fun suspendCredential(
         credentialId: String,
-        statusListId: StatusListId
+        statusListId: StatusListId,
     ): Boolean
 
     /**
@@ -104,7 +104,7 @@ interface CredentialRevocationManager {
      */
     suspend fun unrevokeCredential(
         credentialId: String,
-        statusListId: StatusListId
+        statusListId: StatusListId,
     ): Boolean
 
     /**
@@ -116,7 +116,7 @@ interface CredentialRevocationManager {
      */
     suspend fun unsuspendCredential(
         credentialId: String,
-        statusListId: StatusListId
+        statusListId: StatusListId,
     ): Boolean
 
     /**
@@ -125,9 +125,7 @@ interface CredentialRevocationManager {
      * @param credential VerifiableCredential to check
      * @return Revocation status
      */
-    suspend fun checkRevocationStatus(
-        credential: org.trustweave.credential.model.vc.VerifiableCredential
-    ): RevocationStatus
+    suspend fun checkRevocationStatus(credential: org.trustweave.credential.model.vc.VerifiableCredential): RevocationStatus
 
     /**
      * Check revocation status by status list ID and index.
@@ -138,7 +136,7 @@ interface CredentialRevocationManager {
      */
     suspend fun checkStatusByIndex(
         statusListId: StatusListId,
-        index: Int
+        index: Int,
     ): RevocationStatus
 
     /**
@@ -150,7 +148,7 @@ interface CredentialRevocationManager {
      */
     suspend fun checkStatusByCredentialId(
         credentialId: String,
-        statusListId: StatusListId
+        statusListId: StatusListId,
     ): RevocationStatus
 
     /**
@@ -162,7 +160,7 @@ interface CredentialRevocationManager {
      */
     suspend fun getCredentialIndex(
         credentialId: String,
-        statusListId: StatusListId
+        statusListId: StatusListId,
     ): Int?
 
     /**
@@ -176,7 +174,7 @@ interface CredentialRevocationManager {
     suspend fun assignCredentialIndex(
         credentialId: String,
         statusListId: StatusListId,
-        index: Int? = null
+        index: Int? = null,
     ): Int
 
     /**
@@ -188,7 +186,7 @@ interface CredentialRevocationManager {
      */
     suspend fun revokeCredentials(
         credentialIds: List<String>,
-        statusListId: StatusListId
+        statusListId: StatusListId,
     ): Map<String, Boolean>
 
     /**
@@ -199,7 +197,7 @@ interface CredentialRevocationManager {
      */
     suspend fun updateStatusListBatch(
         statusListId: StatusListId,
-        updates: List<StatusUpdate>
+        updates: List<StatusUpdate>,
     )
 
     /**
@@ -208,9 +206,7 @@ interface CredentialRevocationManager {
      * @param statusListId Status list ID
      * @return Status list statistics, or null if not found
      */
-    suspend fun getStatusListStatistics(
-        statusListId: StatusListId
-    ): StatusListStatistics?
+    suspend fun getStatusListStatistics(statusListId: StatusListId): StatusListStatistics?
 
     /**
      * Get status list by ID.
@@ -244,7 +240,7 @@ interface CredentialRevocationManager {
      */
     suspend fun expandStatusList(
         statusListId: StatusListId,
-        additionalSize: Int
+        additionalSize: Int,
     )
 
     /**
@@ -286,7 +282,7 @@ data class RevocationStatus(
     val statusListId: StatusListId? = null,
     val index: Int? = null,
     val reason: String? = null,
-    val revokedAt: Instant? = null
+    val revokedAt: Instant? = null,
 ) {
     /**
      * True if credential is valid (not revoked and not suspended).
@@ -317,7 +313,7 @@ data class StatusListStatistics(
     val revokedCount: Int,
     val suspendedCount: Int,
     val availableIndices: Int,
-    val lastUpdated: Instant
+    val lastUpdated: Instant,
 )
 
 /**
@@ -329,7 +325,7 @@ data class StatusListMetadata(
     val purpose: StatusPurpose,
     val size: Int,
     val createdAt: Instant,
-    val lastUpdated: Instant
+    val lastUpdated: Instant,
 )
 
 /**
@@ -344,5 +340,5 @@ data class StatusUpdate(
     val index: Int,
     val revoked: Boolean? = null,
     val suspended: Boolean? = null,
-    val reason: String? = null
+    val reason: String? = null,
 )

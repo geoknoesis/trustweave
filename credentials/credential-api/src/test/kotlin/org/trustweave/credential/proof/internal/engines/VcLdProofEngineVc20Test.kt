@@ -156,13 +156,14 @@ class VcLdProofEngineVc20Test {
         }
 
     @Test
-    fun `default issuance remains VC 1_1 with issuanceDate and expirationDate`() =
+    fun `default issuance targets VC 2_0 and explicit VC 1_1 context emits issuanceDate and expirationDate`() =
         runBlocking<Unit> {
             val rig = TestRig()
             val issuedAt = Clock.System.now()
             val validUntil = issuedAt.plus(kotlin.time.Duration.parse("P365D"))
 
-            val credential =
+            // Default issuance without explicit base context emits W3C VC 2.0
+            val vc20 =
                 rig.engine.issue(
                     rig.issuanceRequest(
                         contexts = listOf(TEST_CONTEXT_URL),
@@ -170,17 +171,32 @@ class VcLdProofEngineVc20Test {
                         validUntil = validUntil,
                     ),
                 )
+            assertEquals(CredentialConstants.VcContexts.VC_2_0, vc20.context.first())
+            assertNull(vc20.issuanceDate)
+            assertNotNull(vc20.validFrom)
+            assertEquals(validUntil, vc20.validUntil)
+            assertTrue(rig.engine.verify(vc20, VerificationOptions()) is VerificationResult.Valid)
+
+            // Explicit VC 1.1 context emits issuanceDate and expirationDate for backward compatibility
+            val vc11 =
+                rig.engine.issue(
+                    rig.issuanceRequest(
+                        contexts = listOf(CredentialConstants.VcContexts.VC_1_1, TEST_CONTEXT_URL),
+                        issuedAt = issuedAt,
+                        validUntil = validUntil,
+                    ),
+                )
 
             assertEquals(
                 CredentialConstants.VcContexts.VC_1_1,
-                credential.context.first(),
-                "Without a declared v2 context the credential must remain VC 1.1",
+                vc11.context.first(),
+                "Explicit v1.1 context must emit VC 1.1",
             )
-            assertNotNull(credential.issuanceDate, "VC 1.1 credentials carry issuanceDate")
-            assertEquals(validUntil, credential.expirationDate, "VC 1.1 expiry maps to expirationDate")
-            assertNull(credential.validUntil, "VC 1.1 credentials must not carry the v2 validUntil field")
+            assertNotNull(vc11.issuanceDate, "VC 1.1 credentials carry issuanceDate")
+            assertEquals(validUntil, vc11.expirationDate, "VC 1.1 expiry maps to expirationDate")
+            assertNull(vc11.validUntil, "VC 1.1 credentials must not carry the v2 validUntil field")
 
-            val result = rig.engine.verify(credential, VerificationOptions())
+            val result = rig.engine.verify(vc11, VerificationOptions())
             assertTrue(
                 result is VerificationResult.Valid,
                 "VC 1.1 issue -> verify round-trip must stay green, got ${result::class.simpleName}: " +

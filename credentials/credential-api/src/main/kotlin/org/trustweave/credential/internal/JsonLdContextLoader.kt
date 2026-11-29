@@ -62,6 +62,7 @@ internal object JsonLdContextLoader {
             CredentialConstants.SecuritySuites.ED25519_2020_V1 to "$RESOURCE_BASE/ed25519-2020-v1.jsonld",
             CredentialConstants.SecuritySuites.JSON_WEB_SIGNATURE_2020_V1 to "$RESOURCE_BASE/jws-2020-v1.jsonld",
             CredentialConstants.SecuritySuites.DATA_INTEGRITY_V2 to "$RESOURCE_BASE/data-integrity-v2.jsonld",
+            "https://www.w3.org/ns/cid/v1" to "$RESOURCE_BASE/cid-v1.jsonld",
         )
 
     private val bundledContexts: Map<String, Document> by lazy {

@@ -49,6 +49,8 @@ dependencies {
         api(project(":did:plugins:godiddy"))
         api(project(":did:plugins:orb"))
         api(project(":did:plugins:ebsi"))
+        api(project(":did:plugins:webvh"))
+        api(project(":did:plugins:cel"))
 
         // Wallet domain
         api(project(":wallet:wallet-core"))
@@ -97,6 +99,10 @@ dependencies {
         api(project(":credentials:plugins:status-list:publishing"))
         api(project(":credentials:plugins:status-list:server"))
         api(project(":credentials:plugins:anchor"))
+        api(project(":credentials:plugins:digital-credentials-api"))
+        api(project(":credentials:plugins:bbs"))
+        api(project(":credentials:plugins:render-method"))
+        api(project(":credentials:plugins:barcodes"))
         api(project(":credentials:plugins:platforms:entra"))
         api(project(":credentials:plugins:oidc4vci"))
         api(project(":credentials:plugins:oidc4vp"))

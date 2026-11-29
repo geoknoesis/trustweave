@@ -17,6 +17,7 @@ import org.trustweave.credential.model.ProofType
  */
 fun ProofType.toProofSuiteId(): ProofSuiteId =
     when (this) {
+        is ProofType.DataIntegrityProof -> ProofSuiteId.DATA_INTEGRITY
         is ProofType.Ed25519Signature2020 -> ProofSuiteId.VC_LD
         is ProofType.JsonWebSignature2020 -> ProofSuiteId.VC_JWT
         is ProofType.BbsBlsSignature2020 -> ProofSuiteId.SD_JWT_VC

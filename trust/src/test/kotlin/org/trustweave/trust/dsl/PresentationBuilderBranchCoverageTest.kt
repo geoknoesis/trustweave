@@ -255,7 +255,7 @@ class PresentationBuilderBranchCoverageTest {
                     }.getOrThrow()
 
             assertNotNull(presentation)
-            assertEquals("did:key:holder", presentation.holder.value)
+            assertEquals("did:key:holder", presentation.holder?.value)
         }
 
     // ========== Challenge Branches ==========

@@ -32,8 +32,8 @@ class SdJwtProofEngineTest {
     @Test
     fun `test engine properties`() {
         assertEquals(ProofSuiteId.SD_JWT_VC, engine.format)
-        assertEquals("SD-JWT-VC", engine.formatName)
-        assertEquals("draft-ietf-oauth-sd-jwt-vc-04", engine.formatVersion)
+        assertEquals("IETF SD-JWT-VC (dc+sd-jwt)", engine.formatName)
+        assertEquals("draft-ietf-oauth-sd-jwt-vc-09", engine.formatVersion)
         assertTrue(engine.capabilities.selectiveDisclosure)
         assertFalse(engine.capabilities.zeroKnowledge)
         assertTrue(engine.capabilities.revocation)

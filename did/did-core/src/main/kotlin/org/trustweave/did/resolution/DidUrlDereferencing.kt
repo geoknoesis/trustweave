@@ -20,7 +20,6 @@ import org.trustweave.did.model.serviceEndpointToJsonElement
 import org.trustweave.did.model.toServiceTypeJsonElement
 import org.trustweave.did.representation.DidDocumentJsonProducer
 import org.trustweave.did.representation.DidMediaTypes
-import org.trustweave.did.resolver.DidErrorType
 import org.trustweave.did.resolver.DidResolutionError
 import org.trustweave.did.resolver.DidResolutionResult
 import org.trustweave.did.resolver.DidResolver
@@ -473,36 +472,38 @@ object DidUrlDereferencer {
         val relativeTarget = "#$fragment"
 
         // 1. Check verificationMethod array
-        document.verificationMethod.firstOrNull { vm ->
-            vm.id.value == fullTarget ||
-                vm.id.keyId.value == relativeTarget ||
-                vm.id.keyId.value == fragment
-        }?.let { vm ->
-            return DidDereferencingResult.Success(
-                content = DidDereferencedContent.VerificationMethodContent(vm),
-                contentMetadata = documentMetadata,
-                dereferencingMetadata =
-                    DidDereferencingMetadata(
-                        contentType = options.accept ?: DidMediaTypes.DID_JSON,
-                    ),
-            )
-        }
+        document.verificationMethod
+            .firstOrNull { vm ->
+                vm.id.value == fullTarget ||
+                    vm.id.keyId.value == relativeTarget ||
+                    vm.id.keyId.value == fragment
+            }?.let { vm ->
+                return DidDereferencingResult.Success(
+                    content = DidDereferencedContent.VerificationMethodContent(vm),
+                    contentMetadata = documentMetadata,
+                    dereferencingMetadata =
+                        DidDereferencingMetadata(
+                            contentType = options.accept ?: DidMediaTypes.DID_JSON,
+                        ),
+                )
+            }
 
         // 2. Check service array
-        document.service.firstOrNull { svc ->
-            svc.id == fullTarget ||
-                svc.id == relativeTarget ||
-                svc.id == fragment
-        }?.let { svc ->
-            return DidDereferencingResult.Success(
-                content = DidDereferencedContent.ServiceContent(svc),
-                contentMetadata = documentMetadata,
-                dereferencingMetadata =
-                    DidDereferencingMetadata(
-                        contentType = options.accept ?: DidMediaTypes.DID_JSON,
-                    ),
-            )
-        }
+        document.service
+            .firstOrNull { svc ->
+                svc.id == fullTarget ||
+                    svc.id == relativeTarget ||
+                    svc.id == fragment
+            }?.let { svc ->
+                return DidDereferencingResult.Success(
+                    content = DidDereferencedContent.ServiceContent(svc),
+                    contentMetadata = documentMetadata,
+                    dereferencingMetadata =
+                        DidDereferencingMetadata(
+                            contentType = options.accept ?: DidMediaTypes.DID_JSON,
+                        ),
+                )
+            }
 
         // 3. Check verification relationships for external DID URL references matching the fragment
         val allRelationships =
@@ -511,17 +512,18 @@ object DidUrlDereferencer {
                 document.keyAgreement +
                 document.capabilityInvocation +
                 document.capabilityDelegation
-        allRelationships.firstOrNull { ref ->
-            ref.did != did && (ref.keyId.value == relativeTarget || ref.keyId.value == fragment)
-        }?.let { externalRef ->
-            return dereferenceInternal(
-                resolver = resolver,
-                rawDidUrl = externalRef.value,
-                options = options,
-                visited = visited,
-                maxDepth = maxDepth,
-            )
-        }
+        allRelationships
+            .firstOrNull { ref ->
+                ref.did != did && (ref.keyId.value == relativeTarget || ref.keyId.value == fragment)
+            }?.let { externalRef ->
+                return dereferenceInternal(
+                    resolver = resolver,
+                    rawDidUrl = externalRef.value,
+                    options = options,
+                    visited = visited,
+                    maxDepth = maxDepth,
+                )
+            }
 
         return failure(
             rawDidUrl,
@@ -532,10 +534,12 @@ object DidUrlDereferencer {
     private fun extractPrimaryEndpointUri(endpoint: ServiceEndpoint): String? =
         when (endpoint) {
             is ServiceEndpoint.Url -> endpoint.url
-            is ServiceEndpoint.Set -> endpoint.endpoints.firstNotNullOfOrNull { extractPrimaryEndpointUri(it) }
-            is ServiceEndpoint.Object ->
-                (endpoint.properties["uri"] as? JsonPrimitive)?.contentOrNull
-                    ?: (endpoint.properties["url"] as? JsonPrimitive)?.contentOrNull
+            is ServiceEndpoint.ArrayEndpoint -> endpoint.endpoints.firstNotNullOfOrNull { extractPrimaryEndpointUri(it) }
+            is ServiceEndpoint.ObjectEndpoint ->
+                (endpoint.data["uri"] as? String)
+                    ?: (endpoint.data["url"] as? String)
+                    ?: (endpoint.data["uri"] as? JsonPrimitive)?.contentOrNull
+                    ?: (endpoint.data["url"] as? JsonPrimitive)?.contentOrNull
         }
 
     /**

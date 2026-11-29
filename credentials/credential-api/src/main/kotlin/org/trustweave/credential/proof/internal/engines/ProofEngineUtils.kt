@@ -13,10 +13,12 @@ import org.bouncycastle.asn1.DERBitString
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo
 import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters
+import org.bouncycastle.jce.ECNamedCurveTable
 import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.slf4j.LoggerFactory
 import org.trustweave.core.identifiers.Iri
 import org.trustweave.core.identifiers.KeyId
+import org.trustweave.core.util.MultikeyCodec
 import org.trustweave.core.util.decodeBase58
 import org.trustweave.core.util.encodeBase58
 import org.trustweave.credential.internal.CredentialConstants
@@ -34,6 +36,7 @@ import java.security.PublicKey
 import java.security.Security
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
+import org.bouncycastle.jce.spec.ECPublicKeySpec as BcECPublicKeySpec
 
 /**
  * Shared utilities for proof engines.
@@ -322,6 +325,21 @@ internal object ProofEngineUtils {
                     found.id.value,
                     expectedProofPurpose,
                     document.id.value,
+                )
+                return null
+            }
+
+            // Enforce CID 1.0 §2.2 verification method expiration and revocation
+            if (found.isExpiredOrRevokedAt(
+                    kotlin.time.Clock.System
+                        .now(),
+                )
+            ) {
+                logger.warn(
+                    "Verification method {} is expired (expires={}) or revoked (revoked={})",
+                    found.id.value,
+                    found.expires,
+                    found.revoked,
                 )
                 return null
             }
@@ -661,6 +679,330 @@ internal object ProofEngineUtils {
      * @param verificationMethod The verification method holding the Ed25519 public key
      * @return true if the signature is valid, false otherwise
      */
+
+    /**
+     * Extracted cryptographic key along with its normalized algorithm identifier
+     * (`"Ed25519"`, `"P-256"`, `"P-384"`, `"P-521"`, `"secp256k1"`, `"RSA"`,
+     * `"ML-DSA-44"`, `"ML-DSA-65"`, `"ML-DSA-87"`).
+     */
+    data class ExtractedPublicKey(
+        val publicKey: PublicKey,
+        val algorithm: String,
+    )
+
+    /**
+     * Extract any supported public key (Ed25519, P-256, P-384, P-521, secp256k1, RSA, ML-DSA)
+     * from a [VerificationMethod]'s `publicKeyJwk` or `publicKeyMultibase`.
+     */
+    fun extractAnyPublicKey(verificationMethod: VerificationMethod): ExtractedPublicKey? {
+        verificationMethod.publicKeyJwk?.let { jwkMap ->
+            return extractAnyPublicKeyFromJwk(jwkMap)
+        }
+        verificationMethod.publicKeyMultibase?.let { multibase ->
+            return extractAnyPublicKeyFromMultibase(multibase)
+        }
+        return null
+    }
+
+    /**
+     * Extract any supported public key from a JWK map (`OKP`, `EC`, `RSA`).
+     */
+    fun extractAnyPublicKeyFromJwk(jwkMap: Map<String, Any?>): ExtractedPublicKey? {
+        return try {
+            ensureBcProvider()
+            val kty = jwkMap["kty"] as? String ?: return null
+            when (kty) {
+                "OKP" -> {
+                    val crv = jwkMap["crv"] as? String ?: return null
+                    if (crv != "Ed25519") return null
+                    val x = jwkMap["x"] as? String ?: return null
+                    val xBytes = Base64.getUrlDecoder().decode(x)
+                    val pk = createEd25519PublicKey(xBytes) ?: return null
+                    ExtractedPublicKey(pk, "Ed25519")
+                }
+                "EC" -> {
+                    val crv = jwkMap["crv"] as? String ?: return null
+                    val xStr = jwkMap["x"] as? String ?: return null
+                    val yStr = jwkMap["y"] as? String ?: return null
+                    val bcCurveName =
+                        when (crv) {
+                            "P-256" -> "secp256r1"
+                            "P-384" -> "secp384r1"
+                            "P-521" -> "secp521r1"
+                            "secp256k1" -> "secp256k1"
+                            else -> return null
+                        }
+                    val x = java.math.BigInteger(1, Base64.getUrlDecoder().decode(xStr))
+                    val y = java.math.BigInteger(1, Base64.getUrlDecoder().decode(yStr))
+                    val spec = ECNamedCurveTable.getParameterSpec(bcCurveName) ?: return null
+                    val point = spec.curve.createPoint(x, y)
+                    val keyFactory = KeyFactory.getInstance("EC", "BC")
+                    val pk = keyFactory.generatePublic(BcECPublicKeySpec(point, spec))
+                    ExtractedPublicKey(pk, crv)
+                }
+                "RSA" -> {
+                    val nStr = jwkMap["n"] as? String ?: return null
+                    val eStr = jwkMap["e"] as? String ?: return null
+                    val n = java.math.BigInteger(1, Base64.getUrlDecoder().decode(nStr))
+                    val e = java.math.BigInteger(1, Base64.getUrlDecoder().decode(eStr))
+                    val pk = KeyFactory.getInstance("RSA").generatePublic(java.security.spec.RSAPublicKeySpec(n, e))
+                    ExtractedPublicKey(pk, "RSA")
+                }
+                else -> null
+            }
+        } catch (e: Exception) {
+            logger.warn("Failed to extract public key from JWK: {}", e.message)
+            null
+        }
+    }
+
+    /**
+     * Extract any supported public key from a CID 1.0 `publicKeyMultibase` string.
+     */
+    fun extractAnyPublicKeyFromMultibase(multibase: String): ExtractedPublicKey? {
+        return try {
+            ensureBcProvider()
+            val decoded =
+                try {
+                    MultikeyCodec.decodePublicKey(multibase)
+                } catch (_: Exception) {
+                    // Legacy fallback: raw 32-byte Ed25519 without multicodec prefix
+                    val raw = MultikeyCodec.decodeMultibase(multibase)
+                    if (raw.size == ED25519_RAW_PUBLIC_KEY_LENGTH_BYTES) {
+                        val pk = createEd25519PublicKey(raw) ?: return null
+                        return ExtractedPublicKey(pk, "Ed25519")
+                    }
+                    return null
+                }
+            when (decoded.keyType) {
+                MultikeyCodec.KeyType.ED25519 -> {
+                    val pk = createEd25519PublicKey(decoded.rawPublicKey) ?: return null
+                    ExtractedPublicKey(pk, "Ed25519")
+                }
+                MultikeyCodec.KeyType.P256 -> createEcPublicKeyFromCompressed(decoded.rawPublicKey, "secp256r1", "P-256")
+                MultikeyCodec.KeyType.P384 -> createEcPublicKeyFromCompressed(decoded.rawPublicKey, "secp384r1", "P-384")
+                MultikeyCodec.KeyType.P521 -> createEcPublicKeyFromCompressed(decoded.rawPublicKey, "secp521r1", "P-521")
+                MultikeyCodec.KeyType.SECP256K1 ->
+                    createEcPublicKeyFromCompressed(decoded.rawPublicKey, "secp256k1", "secp256k1")
+                MultikeyCodec.KeyType.ML_DSA_44 ->
+                    createMlDsaPublicKey(decoded.rawPublicKey, "2.16.840.1.101.3.4.3.17", "ML-DSA-44")
+                MultikeyCodec.KeyType.ML_DSA_65 ->
+                    createMlDsaPublicKey(decoded.rawPublicKey, "2.16.840.1.101.3.4.3.18", "ML-DSA-65")
+                MultikeyCodec.KeyType.ML_DSA_87 ->
+                    createMlDsaPublicKey(decoded.rawPublicKey, "2.16.840.1.101.3.4.3.19", "ML-DSA-87")
+                else -> null
+            }
+        } catch (e: Exception) {
+            logger.warn("Failed to extract public key from multibase: {}", e.message)
+            null
+        }
+    }
+
+    private fun createEcPublicKeyFromCompressed(
+        compressed: ByteArray,
+        bcCurveName: String,
+        algorithmLabel: String,
+    ): ExtractedPublicKey? =
+        try {
+            val spec = ECNamedCurveTable.getParameterSpec(bcCurveName) ?: return null
+            val point = spec.curve.decodePoint(compressed)
+            val keyFactory = KeyFactory.getInstance("EC", "BC")
+            val pk = keyFactory.generatePublic(BcECPublicKeySpec(point, spec))
+            ExtractedPublicKey(pk, algorithmLabel)
+        } catch (e: Exception) {
+            logger.warn("Failed to decode compressed EC key for {}: {}", algorithmLabel, e.message)
+            null
+        }
+
+    private fun createMlDsaPublicKey(
+        rawPublicKey: ByteArray,
+        oidString: String,
+        algorithmLabel: String,
+    ): ExtractedPublicKey? =
+        try {
+            val oid = org.bouncycastle.asn1.ASN1ObjectIdentifier(oidString)
+            val spki = SubjectPublicKeyInfo(AlgorithmIdentifier(oid), DERBitString(rawPublicKey))
+            val keyFactory = KeyFactory.getInstance("ML-DSA", "BC")
+            val pk = keyFactory.generatePublic(X509EncodedKeySpec(spki.encoded))
+            ExtractedPublicKey(pk, algorithmLabel)
+        } catch (e: Exception) {
+            logger.warn("Failed to construct {} public key via BouncyCastle: {}", algorithmLabel, e.message)
+            null
+        }
+
+    private fun ensureBcProvider() {
+        if (Security.getProvider("BC") == null) {
+            Security.addProvider(BouncyCastleProvider())
+        }
+    }
+
+    /**
+     * Verify a raw cryptographic signature across all supported key types (Ed25519, ECDSA P-256 /
+     * P-384 / P-521 / secp256k1, RSA, ML-DSA-44/65/87).
+     *
+     * ECDSA signatures may be supplied in either IEEE P1363 (`r || s`, per Data Integrity / JWS /
+     * COSE) or ASN.1 DER format.
+     */
+    fun verifyRawSignature(
+        payload: ByteArray,
+        signatureBytes: ByteArray,
+        verificationMethod: VerificationMethod,
+        expectedAlgorithm: String? = null,
+    ): Boolean {
+        val extracted = extractAnyPublicKey(verificationMethod) ?: return false
+        if (expectedAlgorithm != null && !extracted.algorithm.equals(expectedAlgorithm, ignoreCase = true)) {
+            return false
+        }
+        return verifyRawSignatureWithKey(payload, signatureBytes, extracted)
+    }
+
+    fun verifyRawSignatureWithKey(
+        payload: ByteArray,
+        signatureBytes: ByteArray,
+        extracted: ExtractedPublicKey,
+    ): Boolean {
+        ensureBcProvider()
+        return try {
+            when (extracted.algorithm) {
+                "Ed25519" -> {
+                    if (signatureBytes.size != SecurityConstants.ED25519_SIGNATURE_LENGTH_BYTES) return false
+                    java.security.Signature.getInstance("Ed25519", "BC").run {
+                        initVerify(extracted.publicKey)
+                        update(payload)
+                        verify(signatureBytes)
+                    }
+                }
+                "P-256", "secp256k1" -> {
+                    val der =
+                        if (signatureBytes.size == 64) {
+                            EcdsaSignatureCodec.p1363ToDer(signatureBytes)
+                        } else if (EcdsaSignatureCodec.isDer(signatureBytes)) {
+                            signatureBytes
+                        } else {
+                            return false
+                        }
+                    java.security.Signature.getInstance("SHA256withECDSA", "BC").run {
+                        initVerify(extracted.publicKey)
+                        update(payload)
+                        verify(der)
+                    }
+                }
+                "P-384" -> {
+                    val der =
+                        if (signatureBytes.size == 96) {
+                            EcdsaSignatureCodec.p1363ToDer(signatureBytes)
+                        } else if (EcdsaSignatureCodec.isDer(signatureBytes)) {
+                            signatureBytes
+                        } else {
+                            return false
+                        }
+                    java.security.Signature.getInstance("SHA384withECDSA", "BC").run {
+                        initVerify(extracted.publicKey)
+                        update(payload)
+                        verify(der)
+                    }
+                }
+                "P-521" -> {
+                    val der =
+                        if (signatureBytes.size == 132) {
+                            EcdsaSignatureCodec.p1363ToDer(signatureBytes)
+                        } else if (EcdsaSignatureCodec.isDer(signatureBytes)) {
+                            signatureBytes
+                        } else {
+                            return false
+                        }
+                    java.security.Signature.getInstance("SHA512withECDSA", "BC").run {
+                        initVerify(extracted.publicKey)
+                        update(payload)
+                        verify(der)
+                    }
+                }
+                "RSA" -> {
+                    java.security.Signature.getInstance("SHA256withRSA", "BC").run {
+                        initVerify(extracted.publicKey)
+                        update(payload)
+                        verify(signatureBytes)
+                    }
+                }
+                "ML-DSA-44", "ML-DSA-65", "ML-DSA-87" -> {
+                    java.security.Signature.getInstance("ML-DSA", "BC").run {
+                        initVerify(extracted.publicKey)
+                        update(payload)
+                        verify(signatureBytes)
+                    }
+                }
+                else -> false
+            }
+        } catch (e: Exception) {
+            logger.debug("Signature verification failed for {}: {}", extracted.algorithm, e.message)
+            false
+        }
+    }
+
+    /**
+     * Multi-algorithm JWS verifier (`EdDSA`, `ES256`, `ES384`, `ES512`, `ES256K`, `RS256`, `PS256`)
+     * enforcing strict key-to-algorithm matching (anti-algorithm-confusion).
+     */
+    fun verifyMultiAlgJws(
+        signedJwt: SignedJWT,
+        verificationMethod: VerificationMethod,
+    ): Boolean {
+        val extracted = extractAnyPublicKey(verificationMethod) ?: return false
+        return verifyMultiAlgJwsWithKey(signedJwt, extracted)
+    }
+
+    /**
+     * Multi-algorithm JWS verifier against a pre-extracted [ExtractedPublicKey] (also usable for
+     * `cnf.jwk` holder binding verification without DID resolution).
+     */
+    fun verifyMultiAlgJwsWithKey(
+        signedJwt: SignedJWT,
+        extracted: ExtractedPublicKey,
+    ): Boolean {
+        ensureBcProvider()
+        val alg = signedJwt.header.algorithm ?: return false
+        val sigBytes = signedJwt.signature.decode()
+        return when (alg) {
+            JWSAlgorithm.EdDSA ->
+                extracted.algorithm == "Ed25519" &&
+                    verifyRawSignatureWithKey(signedJwt.signingInput, sigBytes, extracted)
+            JWSAlgorithm.ES256 ->
+                extracted.algorithm == "P-256" &&
+                    sigBytes.size == 64 &&
+                    verifyRawSignatureWithKey(signedJwt.signingInput, sigBytes, extracted)
+            JWSAlgorithm.ES256K ->
+                extracted.algorithm == "secp256k1" &&
+                    sigBytes.size == 64 &&
+                    verifyRawSignatureWithKey(signedJwt.signingInput, sigBytes, extracted)
+            JWSAlgorithm.ES384 ->
+                extracted.algorithm == "P-384" &&
+                    sigBytes.size == 96 &&
+                    verifyRawSignatureWithKey(signedJwt.signingInput, sigBytes, extracted)
+            JWSAlgorithm.ES512 ->
+                extracted.algorithm == "P-521" &&
+                    sigBytes.size == 132 &&
+                    verifyRawSignatureWithKey(signedJwt.signingInput, sigBytes, extracted)
+            JWSAlgorithm.RS256 ->
+                extracted.algorithm == "RSA" &&
+                    verifyRawSignatureWithKey(signedJwt.signingInput, sigBytes, extracted)
+            JWSAlgorithm.PS256 ->
+                if (extracted.algorithm != "RSA") {
+                    false
+                } else {
+                    try {
+                        java.security.Signature.getInstance("SHA256withRSA/PSS", "BC").run {
+                            initVerify(extracted.publicKey)
+                            update(signedJwt.signingInput)
+                            verify(sigBytes)
+                        }
+                    } catch (_: Exception) {
+                        false
+                    }
+                }
+            else -> false
+        }
+    }
+
     fun verifyEd25519Jws(
         signedJwt: SignedJWT,
         verificationMethod: VerificationMethod,

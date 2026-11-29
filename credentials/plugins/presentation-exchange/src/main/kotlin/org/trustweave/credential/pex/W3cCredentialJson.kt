@@ -89,6 +89,21 @@ object W3cCredentialJson {
      */
     private fun w3cProofOf(proof: CredentialProof?): JsonObject? =
         when (proof) {
+            is CredentialProof.DataIntegrityProof ->
+                buildJsonObject {
+                    put("type", proof.type)
+                    put("cryptosuite", proof.cryptosuite)
+                    proof.id?.let { put("id", it) }
+                    proof.created?.let { put("created", it.toString()) }
+                    proof.expires?.let { put("expires", it.toString()) }
+                    put("verificationMethod", proof.verificationMethod)
+                    put("proofPurpose", proof.proofPurpose)
+                    proof.domain?.let { put("domain", it) }
+                    proof.challenge?.let { put("challenge", it) }
+                    proof.nonce?.let { put("nonce", it) }
+                    if (proof.proofValue.isNotBlank()) put("proofValue", proof.proofValue)
+                    proof.additionalProperties.forEach { (key, value) -> put(key, value) }
+                }
             is CredentialProof.LinkedDataProof ->
                 buildJsonObject {
                     put("type", proof.type)

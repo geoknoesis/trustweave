@@ -1,9 +1,9 @@
 package org.trustweave.credential.model
 
-import org.trustweave.credential.identifiers.CredentialId
-import org.trustweave.credential.identifiers.IssuerId
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
+import org.trustweave.credential.identifiers.CredentialId
+import org.trustweave.credential.identifiers.IssuerId
 
 /**
  * Evidence supporting a credential claim.
@@ -20,5 +20,5 @@ data class Evidence(
     val type: List<String>,
     val evidenceDocument: JsonElement? = null,
     val verifier: IssuerId? = null,
-    val evidenceDate: String? = null
+    val evidenceDate: String? = null,
 )

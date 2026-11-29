@@ -65,11 +65,19 @@ object DidMethodUtils {
     /**
      * Maps a cryptographic algorithm to its verification method type.
      *
-     * @param algorithm Algorithm name (e.g., "Ed25519", "secp256k1")
-     * @return Verification method type (e.g., "Ed25519VerificationKey2020")
+     * When [useCid10] is `true`, emits W3C Controlled Identifiers v1.0 types (`"Multikey"` or
+     * `"JsonWebKey"` when [preferJwk] is true). Defaults to legacy types for backward compatibility.
      */
-    fun algorithmToVerificationMethodType(algorithm: String): String =
-        when (algorithm.uppercase()) {
+    @JvmOverloads
+    fun algorithmToVerificationMethodType(
+        algorithm: String,
+        useCid10: Boolean = false,
+        preferJwk: Boolean = false,
+    ): String {
+        if (useCid10) {
+            return if (preferJwk) "JsonWebKey" else "Multikey"
+        }
+        return when (algorithm.uppercase()) {
             "ED25519" -> "Ed25519VerificationKey2020"
             "X25519" -> "X25519KeyAgreementKey2020"
             "SECP256K1" -> "EcdsaSecp256k1VerificationKey2019"
@@ -79,6 +87,7 @@ object DidMethodUtils {
             "RSA" -> "RsaVerificationKey2018"
             else -> "JsonWebKey2020"
         }
+    }
 
     /**
      * Maps a KeyAlgorithm enum to its verification method type.

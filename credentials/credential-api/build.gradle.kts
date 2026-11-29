@@ -32,7 +32,8 @@ dependencies {
     implementation(libs.bouncycastle.prov)
     // JWT library for SD-JWT-VC
     implementation(libs.nimbus.jose.jwt)
-    // CBOR support for binary credential encoding
+    // CBOR / COSE support for W3C vc+cose, ecdsa-sd-2023, and vc-barcodes
+    implementation(libs.cbor.java)
     implementation(libs.jackson.dataformat.cbor)
     implementation(libs.jackson.module.kotlin)
     // SSRF-guarded HTTP client for opt-in remote JSON-LD context loading

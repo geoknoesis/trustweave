@@ -1,7 +1,7 @@
 package org.trustweave.credential.model.vc
 
-import org.trustweave.core.identifiers.Iri
 import kotlinx.serialization.Serializable
+import org.trustweave.core.identifiers.Iri
 
 /**
  * VC Refresh Service - service for refreshing expiring credentials.
@@ -20,5 +20,5 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class RefreshService(
     val id: Iri,
-    val type: String  // e.g., "ManualRefreshService2020", "AutomaticRefreshService2020"
+    val type: String, // e.g., "ManualRefreshService2020", "AutomaticRefreshService2020"
 )

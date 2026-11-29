@@ -114,7 +114,7 @@ internal object InputValidation {
      * @throws IllegalArgumentException if credential has too many claims
      */
     fun validateCredentialClaimsCount(credential: VerifiableCredential) {
-        val claimsCount = credential.credentialSubject.claims.size
+        val claimsCount = credential.allSubjects.sumOf { it.claims.size }
         if (claimsCount > SecurityConstants.MAX_CLAIMS_PER_CREDENTIAL) {
             throw IllegalArgumentException(
                 "Credential exceeds maximum claims count of ${SecurityConstants.MAX_CLAIMS_PER_CREDENTIAL}: " +
@@ -130,7 +130,7 @@ internal object InputValidation {
      * @throws IllegalArgumentException if presentation contains too many credentials
      */
     fun validatePresentationCredentialsCount(presentation: VerifiablePresentation) {
-        val credentialsCount = presentation.verifiableCredential.size
+        val credentialsCount = presentation.verifiableCredential.size + presentation.envelopedCredentials.size
         if (credentialsCount > SecurityConstants.MAX_CREDENTIALS_PER_PRESENTATION) {
             throw IllegalArgumentException(
                 "Presentation exceeds maximum credentials count of " +
@@ -152,23 +152,17 @@ internal object InputValidation {
         // Validate issuer IRI
         validateIri(credential.issuer.id)
 
-        // Validate subject IRI (optional per W3C VC 2.0 §4.4 — skip when absent)
-        credential.credentialSubject.id?.let { validateIri(it) }
+        // Validate subject IRIs (optional per W3C VC 2.0 §4.4 — skip when absent)
+        credential.allSubjects.forEach { subj -> subj.id?.let { validateIri(it) } }
 
         // Validate claims count
         validateCredentialClaimsCount(credential)
 
-        // Validate schema ID if present
-        credential.credentialSchema
-            ?.id
-            ?.value
-            ?.let { validateSchemaId(it) }
+        // Validate schema IDs if present
+        credential.allSchemas.forEach { validateSchemaId(it.id.value) }
 
-        // Validate status ID if present
-        credential.credentialStatus
-            ?.id
-            ?.value
-            ?.let { validateStatusId(it) }
+        // Validate status IDs if present
+        credential.allStatuses.forEach { validateStatusId(it.id.value) }
     }
 
     /**
@@ -181,8 +175,8 @@ internal object InputValidation {
         // Validate credentials count
         validatePresentationCredentialsCount(presentation)
 
-        // Validate holder IRI
-        validateIri(presentation.holder)
+        // Validate holder IRI if present (optional per W3C VC 2.0 §4.12)
+        presentation.holder?.let { validateIri(it) }
 
         // Validate each credential in the presentation
         presentation.verifiableCredential.forEach { credential ->

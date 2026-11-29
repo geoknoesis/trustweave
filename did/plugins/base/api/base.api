@@ -42,6 +42,8 @@ public abstract class org/trustweave/did/base/AbstractDidMethod : org/trustweave
 	protected final fun getStoredDocument (Ljava/lang/Object;)Lorg/trustweave/did/model/DidDocument;
 	protected final fun getUpdateMutex ()Lkotlinx/coroutines/sync/Mutex;
 	protected final fun jsonElementToDocument (Lkotlinx/serialization/json/JsonElement;)Lorg/trustweave/did/model/DidDocument;
+	public fun kmsKeyIdFor-TudvwIU (Lorg/trustweave/did/identifiers/Did;)Ljava/lang/String;
+	protected fun onEvict (Ljava/lang/String;)V
 	protected final fun recordLocalDeactivation (Ljava/lang/String;Lorg/trustweave/did/model/DidDocument;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	protected final fun removeStoredDocument (Ljava/lang/Object;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	protected final fun requireKeysUnchanged (Lorg/trustweave/did/model/DidDocument;Lorg/trustweave/did/model/DidDocument;)V
@@ -62,7 +64,8 @@ public abstract class org/trustweave/did/base/AbstractDidMethodProvider : org/tr
 }
 
 public abstract class org/trustweave/did/base/AbstractWebDidMethod : org/trustweave/did/base/AbstractDidMethod, java/lang/AutoCloseable {
-	public fun <init> (Ljava/lang/String;Lorg/trustweave/kms/KeyManagementService;Lokhttp3/OkHttpClient;)V
+	public fun <init> (Ljava/lang/String;Lorg/trustweave/kms/KeyManagementService;Lokhttp3/OkHttpClient;Z)V
+	public synthetic fun <init> (Ljava/lang/String;Lorg/trustweave/kms/KeyManagementService;Lokhttp3/OkHttpClient;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	protected final fun assertHostAllowed (Ljava/lang/String;)V
 	public fun close ()V
 	protected fun configureResolutionClient (Lokhttp3/OkHttpClient$Builder;)V
@@ -73,6 +76,7 @@ public abstract class org/trustweave/did/base/AbstractWebDidMethod : org/trustwe
 	protected final fun getHttpClient ()Lokhttp3/OkHttpClient;
 	protected fun getMaxRedirects ()I
 	protected fun getMaxStaleCacheAge-UwyO8pc ()J
+	protected fun getRequireHttps ()Z
 	protected abstract fun publishDocument (Ljava/lang/String;Lorg/trustweave/did/model/DidDocument;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	protected final fun resolveFromHttp (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	protected final fun updateDocumentOnHttp (Ljava/lang/String;Lorg/trustweave/did/model/DidDocument;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -82,7 +86,10 @@ public abstract class org/trustweave/did/base/AbstractWebDidMethod : org/trustwe
 public final class org/trustweave/did/base/DidMethodUtils {
 	public static final field INSTANCE Lorg/trustweave/did/base/DidMethodUtils;
 	public final fun algorithmToVerificationMethodType (Ljava/lang/String;)Ljava/lang/String;
+	public final fun algorithmToVerificationMethodType (Ljava/lang/String;Z)Ljava/lang/String;
+	public final fun algorithmToVerificationMethodType (Ljava/lang/String;ZZ)Ljava/lang/String;
 	public final fun algorithmToVerificationMethodType (Lorg/trustweave/did/KeyAlgorithm;)Ljava/lang/String;
+	public static synthetic fun algorithmToVerificationMethodType$default (Lorg/trustweave/did/base/DidMethodUtils;Ljava/lang/String;ZZILjava/lang/Object;)Ljava/lang/String;
 	public final fun buildDidDocument (Ljava/lang/String;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;)Lorg/trustweave/did/model/DidDocument;
 	public static synthetic fun buildDidDocument$default (Lorg/trustweave/did/base/DidMethodUtils;Ljava/lang/String;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;ILjava/lang/Object;)Lorg/trustweave/did/model/DidDocument;
 	public final fun buildWebDid (Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;

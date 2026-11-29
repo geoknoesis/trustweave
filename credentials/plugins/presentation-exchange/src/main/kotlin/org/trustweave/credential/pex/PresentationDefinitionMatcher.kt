@@ -112,6 +112,8 @@ object PresentationDefinitionMatcher {
             is CredentialProof.SdJwtVcProof -> "vc+sd-jwt"
             is CredentialProof.MdocProof -> "mso_mdoc"
             is CredentialProof.JwtProof -> "jwt_vc_json"
+            is CredentialProof.CoseProof -> "vc+cose"
+            is CredentialProof.DataIntegrityProof -> "ldp_vc"
             else -> "ldp_vc"
         }
 
@@ -127,7 +129,14 @@ object PresentationDefinitionMatcher {
         val filtered =
             if (limitDisclosure == LimitDisclosure.REQUIRED) {
                 credentials.filter { vc ->
-                    vc.proof is CredentialProof.SdJwtVcProof || vc.proof is CredentialProof.MdocProof
+                    when (val proof = vc.proof) {
+                        is CredentialProof.SdJwtVcProof,
+                        is CredentialProof.MdocProof,
+                        -> true
+                        is CredentialProof.DataIntegrityProof ->
+                            proof.cryptosuite == "ecdsa-sd-2023" || proof.cryptosuite == "bbs-2023"
+                        else -> false
+                    }
                 }
             } else {
                 credentials

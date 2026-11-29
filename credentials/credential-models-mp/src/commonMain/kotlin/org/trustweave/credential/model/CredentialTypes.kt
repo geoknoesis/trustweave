@@ -44,6 +44,10 @@ sealed class ProofType {
      */
     abstract val identifier: String
 
+    object DataIntegrityProof : ProofType() {
+        override val identifier = "DataIntegrityProof"
+    }
+
     object Ed25519Signature2020 : ProofType() {
         override val identifier = "Ed25519Signature2020"
     }
@@ -59,7 +63,9 @@ sealed class ProofType {
     /**
      * Custom proof type with arbitrary identifier.
      */
-    data class Custom(override val identifier: String) : ProofType()
+    data class Custom(
+        override val identifier: String,
+    ) : ProofType()
 
     override fun toString(): String = identifier
 }
@@ -71,13 +77,17 @@ object ProofTypeSerializer : KSerializer<ProofType> {
     override val descriptor: SerialDescriptor =
         PrimitiveSerialDescriptor("ProofType", PrimitiveKind.STRING)
 
-    override fun serialize(encoder: Encoder, value: ProofType) {
+    override fun serialize(
+        encoder: Encoder,
+        value: ProofType,
+    ) {
         encoder.encodeString(value.identifier)
     }
 
     override fun deserialize(decoder: Decoder): ProofType {
         val string = decoder.decodeString()
         return when (string) {
+            "DataIntegrityProof" -> ProofType.DataIntegrityProof
             "Ed25519Signature2020" -> ProofType.Ed25519Signature2020
             "JsonWebSignature2020" -> ProofType.JsonWebSignature2020
             "BbsBlsSignature2020" -> ProofType.BbsBlsSignature2020
@@ -90,16 +100,19 @@ object ProofTypeSerializer : KSerializer<ProofType> {
  * Convenience object for ProofType constants.
  */
 object ProofTypes {
+    val DataIntegrity = ProofType.DataIntegrityProof
     val Ed25519 = ProofType.Ed25519Signature2020
     val JWT = ProofType.JsonWebSignature2020
     val BBS = ProofType.BbsBlsSignature2020
 
-    fun fromString(identifier: String): ProofType = when (identifier) {
-        "Ed25519Signature2020" -> ProofType.Ed25519Signature2020
-        "JsonWebSignature2020" -> ProofType.JsonWebSignature2020
-        "BbsBlsSignature2020" -> ProofType.BbsBlsSignature2020
-        else -> ProofType.Custom(identifier)
-    }
+    fun fromString(identifier: String): ProofType =
+        when (identifier) {
+            "DataIntegrityProof" -> ProofType.DataIntegrityProof
+            "Ed25519Signature2020" -> ProofType.Ed25519Signature2020
+            "JsonWebSignature2020" -> ProofType.JsonWebSignature2020
+            "BbsBlsSignature2020" -> ProofType.BbsBlsSignature2020
+            else -> ProofType.Custom(identifier)
+        }
 }
 
 /**
@@ -152,7 +165,9 @@ sealed class CredentialType {
     /**
      * Custom credential type.
      */
-    data class Custom(override val value: String) : CredentialType()
+    data class Custom(
+        override val value: String,
+    ) : CredentialType()
 
     override fun toString(): String = value
 
@@ -160,15 +175,16 @@ sealed class CredentialType {
         /**
          * Create CredentialType from string value.
          */
-        fun fromString(value: String): CredentialType = when (value) {
-            VerifiableCredential.value -> VerifiableCredential
-            Education.value -> Education
-            Employment.value -> Employment
-            Certification.value -> Certification
-            Degree.value -> Degree
-            Person.value -> Person
-            else -> Custom(value)
-        }
+        fun fromString(value: String): CredentialType =
+            when (value) {
+                VerifiableCredential.value -> VerifiableCredential
+                Education.value -> Education
+                Employment.value -> Employment
+                Certification.value -> Certification
+                Degree.value -> Degree
+                Person.value -> Person
+                else -> Custom(value)
+            }
     }
 }
 
@@ -179,7 +195,10 @@ object CredentialTypeSerializer : KSerializer<CredentialType> {
     override val descriptor: SerialDescriptor =
         PrimitiveSerialDescriptor("CredentialType", PrimitiveKind.STRING)
 
-    override fun serialize(encoder: Encoder, value: CredentialType) {
+    override fun serialize(
+        encoder: Encoder,
+        value: CredentialType,
+    ) {
         encoder.encodeString(value.value)
     }
 
@@ -202,15 +221,15 @@ object CredentialTypes {
 }
 
 /**
- * Credential status purpose enumeration.
- *
- * Represents the purpose of a status list (revocation vs suspension).
- * This is a classification/enum, not an identifier.
+ * Credential status purpose enumeration per W3C Bitstring Status List v1.0 / v1.1.
  */
 @Serializable(with = StatusPurposeSerializer::class)
 enum class StatusPurpose {
     REVOCATION,
-    SUSPENSION;
+    SUSPENSION,
+    REFRESH,
+    MESSAGE,
+    ;
 
     /**
      * Lowercase string representation for JSON serialization.
@@ -226,7 +245,10 @@ object StatusPurposeSerializer : KSerializer<StatusPurpose> {
     override val descriptor: SerialDescriptor =
         PrimitiveSerialDescriptor("StatusPurpose", PrimitiveKind.STRING)
 
-    override fun serialize(encoder: Encoder, value: StatusPurpose) {
+    override fun serialize(
+        encoder: Encoder,
+        value: StatusPurpose,
+    ) {
         encoder.encodeString(value.stringValue)
     }
 
@@ -236,8 +258,8 @@ object StatusPurposeSerializer : KSerializer<StatusPurpose> {
             StatusPurpose.valueOf(string)
         } catch (e: IllegalArgumentException) {
             throw kotlinx.serialization.SerializationException(
-                "Invalid StatusPurpose: '$string'. Expected 'revocation' or 'suspension'",
-                e
+                "Invalid StatusPurpose: '$string'. Expected 'revocation', 'suspension', 'refresh', or 'message'",
+                e,
             )
         }
     }
@@ -255,7 +277,9 @@ enum class SchemaFormat {
     JSON_SCHEMA,
 
     /** SHACL (Shapes Constraint Language) for RDF validation */
-    SHACL;
+    SHACL,
+
+    ;
 
     /**
      * String representation for compatibility.
@@ -271,7 +295,10 @@ object SchemaFormatSerializer : KSerializer<SchemaFormat> {
     override val descriptor: SerialDescriptor =
         PrimitiveSerialDescriptor("SchemaFormat", PrimitiveKind.STRING)
 
-    override fun serialize(encoder: Encoder, value: SchemaFormat) {
+    override fun serialize(
+        encoder: Encoder,
+        value: SchemaFormat,
+    ) {
         encoder.encodeString(value.stringValue)
     }
 
@@ -282,7 +309,7 @@ object SchemaFormatSerializer : KSerializer<SchemaFormat> {
         } catch (e: IllegalArgumentException) {
             throw kotlinx.serialization.SerializationException(
                 "Invalid SchemaFormat: '$string'. Expected 'json_schema' or 'shacl'",
-                e
+                e,
             )
         }
     }

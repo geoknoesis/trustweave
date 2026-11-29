@@ -117,7 +117,9 @@ class StatusCheckPolicyTest {
                 credential.copy(
                     credentialStatus =
                         org.trustweave.credential.model.vc.CredentialStatus(
-                            id = org.trustweave.credential.identifiers.StatusListId("https://status.example/1#7"),
+                            id =
+                                org.trustweave.credential.identifiers
+                                    .StatusListId("https://status.example/1#7"),
                             type = "BitstringStatusListEntry",
                         ),
                 )

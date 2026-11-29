@@ -1,7 +1,5 @@
 package org.trustweave.credential.identifiers
 
-import org.trustweave.core.identifiers.Iri
-import org.trustweave.did.identifiers.Did
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.descriptors.PrimitiveKind
@@ -9,6 +7,8 @@ import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import org.trustweave.core.identifiers.Iri
+import org.trustweave.did.identifiers.Did
 
 /**
  * Credential identifier types.
@@ -38,12 +38,21 @@ import kotlinx.serialization.encoding.Encoder
  */
 @Serializable(with = CredentialIdSerializer::class)
 class CredentialId(
-    value: String
+    value: String,
 ) : Iri(value) {
     /**
      * Try to parse as Did (since both CredentialId and Did extend Iri).
      */
-    fun asDid(): Did? = if (isDid) try { Did(value) } catch (e: IllegalArgumentException) { null } else null
+    fun asDid(): Did? =
+        if (isDid) {
+            try {
+                Did(value)
+            } catch (e: IllegalArgumentException) {
+                null
+            }
+        } else {
+            null
+        }
 
     override fun toString(): String = value
 
@@ -64,7 +73,10 @@ object CredentialIdSerializer : KSerializer<CredentialId> {
     override val descriptor: SerialDescriptor =
         PrimitiveSerialDescriptor("CredentialId", PrimitiveKind.STRING)
 
-    override fun serialize(encoder: Encoder, value: CredentialId) {
+    override fun serialize(
+        encoder: Encoder,
+        value: CredentialId,
+    ) {
         encoder.encodeString(value.value)
     }
 
@@ -75,7 +87,7 @@ object CredentialIdSerializer : KSerializer<CredentialId> {
         } catch (e: IllegalArgumentException) {
             throw kotlinx.serialization.SerializationException(
                 "Failed to deserialize CredentialId: ${e.message}",
-                e
+                e,
             )
         }
     }
@@ -91,12 +103,21 @@ object CredentialIdSerializer : KSerializer<CredentialId> {
  */
 @Serializable(with = IssuerIdSerializer::class)
 class IssuerId(
-    value: String
+    value: String,
 ) : Iri(value) {
     /**
      * Try to parse as Did (since both IssuerId and Did extend Iri).
      */
-    fun asDid(): Did? = if (isDid) try { Did(value) } catch (e: IllegalArgumentException) { null } else null
+    fun asDid(): Did? =
+        if (isDid) {
+            try {
+                Did(value)
+            } catch (e: IllegalArgumentException) {
+                null
+            }
+        } else {
+            null
+        }
 
     override fun toString(): String = value
 
@@ -118,7 +139,10 @@ object IssuerIdSerializer : KSerializer<IssuerId> {
     override val descriptor: SerialDescriptor =
         PrimitiveSerialDescriptor("IssuerId", PrimitiveKind.STRING)
 
-    override fun serialize(encoder: Encoder, value: IssuerId) {
+    override fun serialize(
+        encoder: Encoder,
+        value: IssuerId,
+    ) {
         encoder.encodeString(value.value)
     }
 
@@ -129,7 +153,7 @@ object IssuerIdSerializer : KSerializer<IssuerId> {
         } catch (e: IllegalArgumentException) {
             throw kotlinx.serialization.SerializationException(
                 "Failed to deserialize IssuerId: ${e.message}",
-                e
+                e,
             )
         }
     }
@@ -145,7 +169,7 @@ object IssuerIdSerializer : KSerializer<IssuerId> {
  */
 @Serializable(with = StatusListIdSerializer::class)
 class StatusListId(
-    value: String
+    value: String,
 ) : Iri(value) {
     override fun toString(): String = value
 }
@@ -154,7 +178,10 @@ object StatusListIdSerializer : KSerializer<StatusListId> {
     override val descriptor: SerialDescriptor =
         PrimitiveSerialDescriptor("StatusListId", PrimitiveKind.STRING)
 
-    override fun serialize(encoder: Encoder, value: StatusListId) {
+    override fun serialize(
+        encoder: Encoder,
+        value: StatusListId,
+    ) {
         encoder.encodeString(value.value)
     }
 
@@ -165,7 +192,7 @@ object StatusListIdSerializer : KSerializer<StatusListId> {
         } catch (e: IllegalArgumentException) {
             throw kotlinx.serialization.SerializationException(
                 "Failed to deserialize StatusListId: ${e.message}",
-                e
+                e,
             )
         }
     }
@@ -181,7 +208,7 @@ object StatusListIdSerializer : KSerializer<StatusListId> {
  */
 @Serializable(with = SchemaIdSerializer::class)
 class SchemaId(
-    value: String
+    value: String,
 ) : Iri(value) {
     override fun toString(): String = value
 }
@@ -190,7 +217,10 @@ object SchemaIdSerializer : KSerializer<SchemaId> {
     override val descriptor: SerialDescriptor =
         PrimitiveSerialDescriptor("SchemaId", PrimitiveKind.STRING)
 
-    override fun serialize(encoder: Encoder, value: SchemaId) {
+    override fun serialize(
+        encoder: Encoder,
+        value: SchemaId,
+    ) {
         encoder.encodeString(value.value)
     }
 
@@ -201,7 +231,7 @@ object SchemaIdSerializer : KSerializer<SchemaId> {
         } catch (e: IllegalArgumentException) {
             throw kotlinx.serialization.SerializationException(
                 "Failed to deserialize SchemaId: ${e.message}",
-                e
+                e,
             )
         }
     }
@@ -216,17 +246,25 @@ object SchemaIdSerializer : KSerializer<SchemaId> {
 sealed class SubjectId {
     abstract val value: String
 
-    data class DidSubject(val did: Did) : SubjectId() {
+    data class DidSubject(
+        val did: Did,
+    ) : SubjectId() {
         override val value: String get() = did.value
     }
 
-    data class UriSubject(override val value: String) : SubjectId()
+    data class UriSubject(
+        override val value: String,
+    ) : SubjectId()
 
-    data class OtherSubject(override val value: String) : SubjectId()
+    data class OtherSubject(
+        override val value: String,
+    ) : SubjectId()
 
     companion object {
         fun fromDid(did: Did): SubjectId = DidSubject(did)
+
         fun fromUri(uri: String): SubjectId = UriSubject(uri)
+
         fun fromString(id: String): SubjectId = OtherSubject(id)
     }
 }

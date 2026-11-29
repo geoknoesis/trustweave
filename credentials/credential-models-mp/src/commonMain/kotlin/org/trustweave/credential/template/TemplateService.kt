@@ -1,8 +1,6 @@
 package org.trustweave.credential.template
 
 import org.trustweave.credential.format.ProofSuiteId
-import org.trustweave.credential.identifiers.SchemaId
-import org.trustweave.credential.model.Claims
 import org.trustweave.credential.model.vc.CredentialSubject
 import org.trustweave.credential.model.vc.Issuer
 import org.trustweave.credential.requests.IssuanceRequest
@@ -76,7 +74,7 @@ interface TemplateService {
         issuer: Issuer,
         credentialSubject: CredentialSubject,
         issuedAt: Instant = Clock.System.now(),
-        validUntil: Instant? = null
+        validUntil: Instant? = null,
     ): IssuanceRequest
 
     /**

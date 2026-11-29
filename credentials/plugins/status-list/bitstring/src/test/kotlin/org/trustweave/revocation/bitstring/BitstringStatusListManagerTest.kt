@@ -1623,10 +1623,17 @@ class BitstringStatusListManagerTest {
             val oversizedBytes = ByteArray(RemoteStatusListResolver.DEFAULT_MAX_DECODED_BYTES + 1024)
             val gzipped =
                 java.io.ByteArrayOutputStream().use { baos ->
-                    java.util.zip.GZIPOutputStream(baos).use { it.write(oversizedBytes) }
+                    java.util.zip
+                        .GZIPOutputStream(baos)
+                        .use { it.write(oversizedBytes) }
                     baos.toByteArray()
                 }
-            val bombEncoded = "u" + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(gzipped)
+            val bombEncoded =
+                "u" +
+                    java.util.Base64
+                        .getUrlEncoder()
+                        .withoutPadding()
+                        .encodeToString(gzipped)
             dataSource.connection.use { conn ->
                 conn.prepareStatement("UPDATE bitstring_status_lists SET encoded_list = ? WHERE id = ?").use { stmt ->
                     stmt.setString(1, bombEncoded)

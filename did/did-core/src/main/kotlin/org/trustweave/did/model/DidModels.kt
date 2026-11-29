@@ -39,7 +39,29 @@ data class VerificationMethod(
     val controller: Did,
     val publicKeyJwk: Map<String, @Contextual Any?>? = null,
     val publicKeyMultibase: String? = null,
-)
+    @Serializable(with = XmlDateTimeSerializer::class) val expires: Instant? = null,
+    @Serializable(with = XmlDateTimeSerializer::class) val revoked: Instant? = null,
+) {
+    /** Binary-compatible 5-arg constructor from before CID 1.0 `expires`/`revoked` existed. */
+    constructor(
+        id: VerificationMethodId,
+        type: String,
+        controller: Did,
+        publicKeyJwk: Map<String, Any?>? = null,
+        publicKeyMultibase: String? = null,
+    ) : this(
+        id = id,
+        type = type,
+        controller = controller,
+        publicKeyJwk = publicKeyJwk,
+        publicKeyMultibase = publicKeyMultibase,
+        expires = null,
+        revoked = null,
+    )
+
+    /** Returns `true` if this verification method is expired or revoked at [at]. */
+    fun isExpiredOrRevokedAt(at: Instant): Boolean = (expires != null && at >= expires) || (revoked != null && at >= revoked)
+}
 
 /**
  * Represents a service endpoint in a DID Document.

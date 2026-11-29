@@ -6,7 +6,6 @@ import org.trustweave.credential.identifiers.*
 import org.trustweave.credential.identifiers.ExchangeProtocolName
 import org.trustweave.credential.model.vc.VerifiableCredential
 import org.trustweave.credential.model.vc.VerifiablePresentation
-import org.trustweave.did.identifiers.Did
 
 /**
  * Protocol-agnostic exchange response.
@@ -24,7 +23,7 @@ sealed class ExchangeResponse {
     data class Offer(
         override val protocolName: ExchangeProtocolName,
         override val messageEnvelope: ExchangeMessageEnvelope,
-        val offerId: OfferId
+        val offerId: OfferId,
     ) : ExchangeResponse() {
         init {
             require(messageEnvelope.messageType == ExchangeMessageType.Offer) {
@@ -39,7 +38,7 @@ sealed class ExchangeResponse {
     data class Request(
         override val protocolName: ExchangeProtocolName,
         override val messageEnvelope: ExchangeMessageEnvelope,
-        val requestId: RequestId
+        val requestId: RequestId,
     ) : ExchangeResponse() {
         init {
             require(messageEnvelope.messageType == ExchangeMessageType.Request) {
@@ -55,7 +54,7 @@ sealed class ExchangeResponse {
         override val protocolName: ExchangeProtocolName,
         override val messageEnvelope: ExchangeMessageEnvelope,
         val issueId: IssueId,
-        val credential: VerifiableCredential
+        val credential: VerifiableCredential,
     ) : ExchangeResponse() {
         init {
             require(messageEnvelope.messageType == ExchangeMessageType.Issue) {
@@ -78,7 +77,7 @@ sealed class ProofExchangeResponse {
     data class Request(
         override val protocolName: ExchangeProtocolName,
         override val messageEnvelope: ExchangeMessageEnvelope,
-        val requestId: RequestId
+        val requestId: RequestId,
     ) : ProofExchangeResponse() {
         init {
             require(messageEnvelope.messageType == ExchangeMessageType.ProofRequest) {
@@ -94,7 +93,7 @@ sealed class ProofExchangeResponse {
         override val protocolName: ExchangeProtocolName,
         override val messageEnvelope: ExchangeMessageEnvelope,
         val presentationId: PresentationId,
-        val presentation: VerifiablePresentation
+        val presentation: VerifiablePresentation,
     ) : ProofExchangeResponse() {
         init {
             require(messageEnvelope.messageType == ExchangeMessageType.ProofPresentation) {

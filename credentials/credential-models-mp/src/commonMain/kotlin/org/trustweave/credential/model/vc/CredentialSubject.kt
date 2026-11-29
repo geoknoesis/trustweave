@@ -1,7 +1,5 @@
 package org.trustweave.credential.model.vc
 
-import org.trustweave.core.identifiers.Iri
-import org.trustweave.did.identifiers.Did
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
@@ -18,6 +16,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import org.trustweave.core.identifiers.Iri
+import org.trustweave.did.identifiers.Did
 
 /**
  * VC Credential Subject - contains an optional IRI id (DID, URI, URN, etc.) and claims.
@@ -55,7 +55,7 @@ import kotlinx.serialization.json.put
 @Serializable(with = CredentialSubjectSerializer::class)
 data class CredentialSubject(
     val id: Iri? = null, // Subject IRI (DID, URI, URN, etc.) - optional per W3C VC 2.0 §4.4
-    val claims: Map<String, JsonElement> = emptyMap() // Additional claims
+    val claims: Map<String, JsonElement> = emptyMap(), // Additional claims
 ) {
     /**
      * Check if the subject ID is a DID.
@@ -87,23 +87,28 @@ data class CredentialSubject(
         /**
          * Create CredentialSubject from DID (convenience method).
          */
-        fun fromDid(did: Did, claims: Map<String, JsonElement> = emptyMap()): CredentialSubject {
-            return CredentialSubject(id = did, claims = claims)  // Did extends Iri
+        fun fromDid(
+            did: Did,
+            claims: Map<String, JsonElement> = emptyMap(),
+        ): CredentialSubject {
+            return CredentialSubject(id = did, claims = claims) // Did extends Iri
         }
 
         /**
          * Create CredentialSubject from IRI string.
          */
-        fun fromIri(iri: String, claims: Map<String, JsonElement> = emptyMap()): CredentialSubject {
-            return CredentialSubject(id = Iri(iri), claims = claims)
-        }
+        fun fromIri(
+            iri: String,
+            claims: Map<String, JsonElement> = emptyMap(),
+        ): CredentialSubject = CredentialSubject(id = Iri(iri), claims = claims)
 
         /**
          * Create CredentialSubject from IRI.
          */
-        fun fromIri(iri: Iri, claims: Map<String, JsonElement> = emptyMap()): CredentialSubject {
-            return CredentialSubject(id = iri, claims = claims)
-        }
+        fun fromIri(
+            iri: Iri,
+            claims: Map<String, JsonElement> = emptyMap(),
+        ): CredentialSubject = CredentialSubject(id = iri, claims = claims)
     }
 }
 
@@ -131,41 +136,49 @@ object CredentialSubjectSerializer : KSerializer<CredentialSubject> {
     override val descriptor: SerialDescriptor =
         buildClassSerialDescriptor("org.trustweave.credential.model.vc.CredentialSubject")
 
-    override fun serialize(encoder: Encoder, value: CredentialSubject) {
-        val jsonEncoder = encoder as? JsonEncoder
-            ?: throw SerializationException("CredentialSubject can only be serialized to JSON")
-        val obj = buildJsonObject {
-            value.id?.let { put("id", it.value) }
-            value.claims.forEach { (k, v) -> if (k != "id") put(k, v) }
-        }
+    override fun serialize(
+        encoder: Encoder,
+        value: CredentialSubject,
+    ) {
+        val jsonEncoder =
+            encoder as? JsonEncoder
+                ?: throw SerializationException("CredentialSubject can only be serialized to JSON")
+        val obj =
+            buildJsonObject {
+                value.id?.let { put("id", it.value) }
+                value.claims.forEach { (k, v) -> if (k != "id") put(k, v) }
+            }
         jsonEncoder.encodeJsonElement(obj)
     }
 
     override fun deserialize(decoder: Decoder): CredentialSubject {
-        val jsonDecoder = decoder as? JsonDecoder
-            ?: throw SerializationException("CredentialSubject can only be deserialized from JSON")
+        val jsonDecoder =
+            decoder as? JsonDecoder
+                ?: throw SerializationException("CredentialSubject can only be deserialized from JSON")
         val element = jsonDecoder.decodeJsonElement()
-        val obj = element as? JsonObject
-            ?: throw SerializationException(
-                "credentialSubject must be a JSON object; an array of subjects is not supported",
-            )
-        val id = when (val idEl = obj["id"]) {
-            null, JsonNull -> null
-            is JsonPrimitive -> if (idEl.isString) {
-                try {
-                    Iri(idEl.content)
-                } catch (e: IllegalArgumentException) {
-                    throw SerializationException("credentialSubject.id is not a valid IRI: ${idEl.content}", e)
-                }
-            } else {
-                throw SerializationException("credentialSubject.id must be a string IRI")
+        val obj =
+            element as? JsonObject
+                ?: throw SerializationException(
+                    "credentialSubject must be a JSON object; an array of subjects is not supported",
+                )
+        val id =
+            when (val idEl = obj["id"]) {
+                null, JsonNull -> null
+                is JsonPrimitive ->
+                    if (idEl.isString) {
+                        try {
+                            Iri(idEl.content)
+                        } catch (e: IllegalArgumentException) {
+                            throw SerializationException("credentialSubject.id is not a valid IRI: ${idEl.content}", e)
+                        }
+                    } else {
+                        throw SerializationException("credentialSubject.id must be a string IRI")
+                    }
+                else -> throw SerializationException(
+                    "credentialSubject.id must be a string IRI, got ${idEl::class.simpleName}",
+                )
             }
-            else -> throw SerializationException(
-                "credentialSubject.id must be a string IRI, got ${idEl::class.simpleName}",
-            )
-        }
         val claims = obj.filterKeys { it != "id" }
         return CredentialSubject(id = id, claims = claims)
     }
 }
-

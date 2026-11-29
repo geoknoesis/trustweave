@@ -1,18 +1,15 @@
 package org.trustweave.credential.proof.internal.engines
 
 import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.trustweave.core.identifiers.Iri
 import org.trustweave.core.identifiers.KeyId
-import org.trustweave.core.serialization.SerializationModule
 import org.trustweave.credential.format.ProofSuiteId
 import org.trustweave.credential.identifiers.CredentialId
 import org.trustweave.credential.internal.CredentialConstants
@@ -22,7 +19,6 @@ import org.trustweave.credential.model.vc.CredentialProof
 import org.trustweave.credential.model.vc.CredentialSubject
 import org.trustweave.credential.model.vc.Issuer
 import org.trustweave.credential.model.vc.VerifiableCredential
-import org.trustweave.credential.model.vc.VerifiablePresentation
 import org.trustweave.credential.proof.ProofPurpose
 import org.trustweave.credential.proof.proofOptions
 import org.trustweave.credential.requests.IssuanceRequest
@@ -386,7 +382,7 @@ class VcLdProofEngineTest {
                 )
 
             val proof = assertIs<CredentialProof.LinkedDataProof>(presentation.proof)
-            assertEquals(CredentialConstants.ProofTypes.ED25519_SIGNATURE_2020, proof.type)
+            assertEquals("DataIntegrityProof", proof.type)
             assertEquals(CredentialConstants.ProofPurposes.AUTHENTICATION, proof.proofPurpose)
             assertEquals(holderVmId, proof.verificationMethod)
             assertEquals(JsonPrimitive("vp-challenge-42"), proof.additionalProperties["challenge"])
@@ -396,19 +392,16 @@ class VcLdProofEngineTest {
             // End-to-end verification via PresentationVerification
             val resolvedVm =
                 PresentationVerification.resolvePresentationProofVerificationMethod(
-                    holderIri = presentation.holder,
+                    holderIri = requireNotNull(presentation.holder),
                     verificationMethodId = proof.verificationMethod,
                     didResolver = didResolver,
                     declaredProofPurpose = proof.proofPurpose,
                 )
             assertNotNull(resolvedVm, "Holder verification method must resolve for authentication purpose")
 
-            val vpJson = Json { serializersModule = SerializationModule.default }
-            val vpFullJson = vpJson.encodeToJsonElement(VerifiablePresentation.serializer(), presentation).jsonObject
             val vpDocWithoutProof =
-                buildJsonObject {
-                    vpFullJson.entries.forEach { (k, v) -> if (k != "proof") put(k, v) }
-                }
+                org.trustweave.credential.model.vc.W3cJsonCodec
+                    .toW3cJson(presentation, includeProof = false)
 
             assertTrue(
                 PresentationVerification.verifyPresentationSignature(vpDocWithoutProof, proof, resolvedVm),
@@ -493,18 +486,15 @@ class VcLdProofEngineTest {
 
             val resolvedVm =
                 PresentationVerification.resolvePresentationProofVerificationMethod(
-                    holderIri = presentation.holder,
+                    holderIri = requireNotNull(presentation.holder),
                     verificationMethodId = proof.verificationMethod,
                     didResolver = didResolver,
                     declaredProofPurpose = proof.proofPurpose,
                 )
             assertNotNull(resolvedVm)
-            val vpJson = Json { serializersModule = SerializationModule.default }
-            val vpFullJson = vpJson.encodeToJsonElement(VerifiablePresentation.serializer(), presentation).jsonObject
             val vpDocWithoutProof =
-                buildJsonObject {
-                    vpFullJson.entries.forEach { (k, v) -> if (k != "proof") put(k, v) }
-                }
+                org.trustweave.credential.model.vc.W3cJsonCodec
+                    .toW3cJson(presentation, includeProof = false)
             assertTrue(PresentationVerification.verifyPresentationSignature(vpDocWithoutProof, proof, resolvedVm))
         }
 

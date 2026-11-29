@@ -1,5 +1,6 @@
 package org.trustweave.core.util
 
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -40,6 +41,10 @@ object JsonCanonicalization {
     private val JSON_INTEGER = Regex("-?(0|[1-9][0-9]*)")
     private val MAX_EXACT_INTEGER = BigInteger.valueOf(1L shl 53)
 
+    /** Canonical JSON text of [jsonString] per RFC 8785. */
+    @JvmStatic
+    fun canonicalize(jsonString: String): String = canonicalize(Json.parseToJsonElement(jsonString))
+
     /** Canonical JSON text of [element] per RFC 8785. */
     @JvmStatic
     fun canonicalize(element: JsonElement): String = StringBuilder().also { write(it, element) }.toString()
@@ -47,6 +52,10 @@ object JsonCanonicalization {
     /** UTF-8 bytes of [canonicalize]; this is what RFC 8785 hashes and signs. */
     @JvmStatic
     fun canonicalizeToBytes(element: JsonElement): ByteArray = canonicalize(element).toByteArray(Charsets.UTF_8)
+
+    /** Alias for [canonicalizeToBytes]. */
+    @JvmStatic
+    fun canonicalizeBytes(element: JsonElement): ByteArray = canonicalizeToBytes(element)
 
     private fun write(
         sb: StringBuilder,

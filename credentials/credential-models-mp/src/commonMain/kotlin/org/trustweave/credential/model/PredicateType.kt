@@ -15,13 +15,16 @@ import kotlinx.serialization.encoding.Encoder
  * (e.g., age >= 18, salary <= 100000).
  */
 @Serializable(with = PredicateTypeSerializer::class)
-enum class PredicateType(val symbol: String) {
+enum class PredicateType(
+    val symbol: String,
+) {
     GreaterThanOrEqual(">="),
     LessThanOrEqual("<="),
     Equal("=="),
     GreaterThan(">"),
     LessThan("<"),
-    NotEqual("!=");
+    NotEqual("!="),
+    ;
 
     override fun toString(): String = symbol
 }
@@ -30,7 +33,10 @@ object PredicateTypeSerializer : KSerializer<PredicateType> {
     override val descriptor: SerialDescriptor =
         PrimitiveSerialDescriptor("PredicateType", PrimitiveKind.STRING)
 
-    override fun serialize(encoder: Encoder, value: PredicateType) {
+    override fun serialize(
+        encoder: Encoder,
+        value: PredicateType,
+    ) {
         encoder.encodeString(value.symbol)
     }
 
@@ -38,7 +44,7 @@ object PredicateTypeSerializer : KSerializer<PredicateType> {
         val string = decoder.decodeString()
         return PredicateType.entries.find { it.symbol == string }
             ?: throw kotlinx.serialization.SerializationException(
-                "Invalid PredicateType: '$string'. Valid values: ${PredicateType.entries.joinToString { it.symbol }}"
+                "Invalid PredicateType: '$string'. Valid values: ${PredicateType.entries.joinToString { it.symbol }}",
             )
     }
 }
@@ -46,5 +52,4 @@ object PredicateTypeSerializer : KSerializer<PredicateType> {
 /**
  * Extension function to convert string to PredicateType.
  */
-fun String.toPredicateType(): PredicateType? =
-    PredicateType.entries.find { it.symbol == this }
+fun String.toPredicateType(): PredicateType? = PredicateType.entries.find { it.symbol == this }

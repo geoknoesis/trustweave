@@ -134,7 +134,7 @@ class DataIntegrityProofEdDsaRdfc2022Test {
             val vc =
                 rig.engine.issue(
                     rig.issuanceRequest(
-                        contexts = listOf(TEST_CONTEXT_URL),
+                        contexts = listOf(CredentialConstants.VcContexts.VC_1_1, TEST_CONTEXT_URL),
                         proofType = "DataIntegrityProof",
                         cryptosuite = "eddsa-rdfc-2022",
                     ),
@@ -155,7 +155,7 @@ class DataIntegrityProofEdDsaRdfc2022Test {
             assertFailsWith<IllegalArgumentException> {
                 rig.engine.issue(
                     rig.issuanceRequest(
-                        contexts = listOf(TEST_CONTEXT_URL),
+                        contexts = listOf(CredentialConstants.VcContexts.VC_1_1, TEST_CONTEXT_URL),
                         proofType = "UnsupportedSignature2099",
                     ),
                 )
@@ -177,7 +177,10 @@ class DataIntegrityProofEdDsaRdfc2022Test {
                 rig.engine.issue(
                     rig.issuanceRequest(contexts = listOf(CredentialConstants.VcContexts.VC_2_0, TEST_CONTEXT_URL)),
                 )
-            val holderVm = rig.holderDocument.verificationMethod.first().id.value
+            val holderVm =
+                rig.holderDocument.verificationMethod
+                    .first()
+                    .id.value
             val vp =
                 rig.service.createPresentation(
                     credentials = listOf(vc),

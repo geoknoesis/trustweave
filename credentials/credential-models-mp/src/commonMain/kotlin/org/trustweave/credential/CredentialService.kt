@@ -1,19 +1,19 @@
 package org.trustweave.credential
 
-import org.trustweave.credential.model.vc.VerifiableCredential
-import org.trustweave.credential.model.vc.VerifiablePresentation
-import org.trustweave.credential.results.CredentialStatusInfo
-import org.trustweave.credential.requests.IssuanceRequest
-import org.trustweave.credential.requests.PresentationRequest
-import org.trustweave.credential.requests.VerificationOptions
-import org.trustweave.credential.results.IssuanceResult
-import org.trustweave.credential.results.VerificationResult
-import org.trustweave.credential.format.ProofSuiteId
-import org.trustweave.credential.spi.proof.ProofEngineCapabilities
-import org.trustweave.credential.trust.TrustEvaluator
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import org.trustweave.credential.format.ProofSuiteId
+import org.trustweave.credential.model.vc.VerifiableCredential
+import org.trustweave.credential.model.vc.VerifiablePresentation
+import org.trustweave.credential.requests.IssuanceRequest
+import org.trustweave.credential.requests.PresentationRequest
+import org.trustweave.credential.requests.VerificationOptions
+import org.trustweave.credential.results.CredentialStatusInfo
+import org.trustweave.credential.results.IssuanceResult
+import org.trustweave.credential.results.VerificationResult
+import org.trustweave.credential.spi.proof.ProofEngineCapabilities
+import org.trustweave.credential.trust.TrustEvaluator
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 
@@ -93,7 +93,7 @@ interface CredentialService {
     suspend fun verify(
         credential: VerifiableCredential,
         trustPolicy: TrustEvaluator? = null,
-        options: VerificationOptions = VerificationOptions()
+        options: VerificationOptions = VerificationOptions(),
     ): VerificationResult
 
     /**
@@ -127,10 +127,11 @@ interface CredentialService {
     suspend fun verify(
         credentials: List<VerifiableCredential>,
         trustPolicy: TrustEvaluator? = null,
-        options: VerificationOptions = VerificationOptions()
-    ): List<VerificationResult> = coroutineScope {
-        credentials.map { async { verify(it, trustPolicy, options) } }.awaitAll()
-    }
+        options: VerificationOptions = VerificationOptions(),
+    ): List<VerificationResult> =
+        coroutineScope {
+            credentials.map { async { verify(it, trustPolicy, options) } }.awaitAll()
+        }
 
     /**
      * Create a Verifiable Presentation from Verifiable Credentials.
@@ -160,7 +161,7 @@ interface CredentialService {
      */
     suspend fun createPresentation(
         credentials: List<VerifiableCredential>,
-        request: PresentationRequest
+        request: PresentationRequest,
     ): VerifiablePresentation
 
     /**
@@ -199,7 +200,7 @@ interface CredentialService {
     suspend fun verifyPresentation(
         presentation: VerifiablePresentation,
         trustPolicy: TrustEvaluator? = null,
-        options: VerificationOptions = VerificationOptions()
+        options: VerificationOptions = VerificationOptions(),
     ): VerificationResult
 
     /**
@@ -231,7 +232,7 @@ interface CredentialService {
      */
     suspend fun status(
         credential: VerifiableCredential,
-        clockSkewTolerance: Duration = 5.minutes
+        clockSkewTolerance: Duration = 5.minutes,
     ): CredentialStatusInfo
 
     /**
@@ -282,6 +283,6 @@ interface CredentialService {
      */
     fun supportsCapability(
         format: ProofSuiteId,
-        capability: ProofEngineCapabilities.() -> Boolean
+        capability: ProofEngineCapabilities.() -> Boolean,
     ): Boolean
 }

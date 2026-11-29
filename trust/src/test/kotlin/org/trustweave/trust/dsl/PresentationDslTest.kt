@@ -174,7 +174,7 @@ class PresentationDslTest {
                     }.getOrThrow()
 
             assertNotNull(presentation)
-            assertEquals("did:key:holder", presentation.holder.value)
+            assertEquals("did:key:holder", presentation.holder?.value)
             assertEquals(1, presentation.verifiableCredential.size)
             assertTrue(presentation.type.any { it.value == "VerifiablePresentation" })
         }

@@ -50,6 +50,7 @@ import org.trustweave.credential.oidc4vci.models.TxCode
 import org.trustweave.credential.requests.RevocationFailurePolicy
 import org.trustweave.credential.requests.VerificationOptions
 import org.trustweave.credential.results.VerificationResult
+import org.trustweave.credential.transform.fromJwt
 import org.trustweave.credential.transform.toCredential
 import org.trustweave.did.resolver.DidResolver
 import org.trustweave.kms.KeyManagementService
@@ -568,12 +569,22 @@ class Oidc4VciService private constructor(
         return try {
             when (raw) {
                 is JsonObject -> raw.toCredential()
-                is JsonPrimitive -> throw Oidc4VciException.CredentialVerificationFailed(
-                    reason =
-                        "compact (JWT / SD-JWT-VC) issued credentials are not yet verified; " +
-                            "only VC-LD (JSON-LD) is supported",
-                    credentialIssuer = expectedIssuer,
-                )
+                is JsonPrimitive -> {
+                    if (!raw.isString || raw.content.isBlank()) {
+                        throw Oidc4VciException.CredentialVerificationFailed(
+                            reason = "compact 'credential' value must be a non-empty string",
+                            credentialIssuer = expectedIssuer,
+                        )
+                    }
+                    val compactBytes = raw.content.toByteArray(Charsets.UTF_8).size
+                    if (compactBytes > org.trustweave.credential.internal.SecurityConstants.MAX_CREDENTIAL_SIZE_BYTES) {
+                        throw Oidc4VciException.CredentialVerificationFailed(
+                            reason = "compact credential exceeds maximum size limit ($compactBytes bytes)",
+                            credentialIssuer = expectedIssuer,
+                        )
+                    }
+                    raw.content.fromJwt()
+                }
                 else -> throw Oidc4VciException.CredentialVerificationFailed(
                     reason = "unsupported 'credential' representation: ${raw::class.simpleName}",
                     credentialIssuer = expectedIssuer,

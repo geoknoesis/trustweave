@@ -2,10 +2,6 @@ package org.trustweave.credential.internal
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.encodeToJsonElement
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.put
 import org.trustweave.core.identifiers.Iri
 import org.trustweave.core.serialization.SerializationModule
 import org.trustweave.core.telemetry.Operation
@@ -355,112 +351,199 @@ internal class DefaultCredentialService(
                 PresentationVerification.verifyProofFormatSupported(proofFormat, engines, presentation)?.let { return it }
                 val engine = engines[proofFormat]!!
 
-                // For presentation proof verification, we need to verify the proof signature
-                // This is similar to credential verification but for the presentation itself
-                // Since proof engines don't have a direct "verifyPresentationProof" method,
-                // we'll create a minimal credential-like structure for verification
-                // Note: This is a simplified approach - full implementation would verify
-                // the presentation document itself, not a credential
-
-                // For VC-LD presentations, we can verify the LinkedDataProof directly
-                if (presentation.proof is org.trustweave.credential.model.vc.CredentialProof.LinkedDataProof) {
-                    val proof = presentation.proof as org.trustweave.credential.model.vc.CredentialProof.LinkedDataProof
-
-                    // Verify the proof signature
-                    val holderIri = presentation.holder
-                    if (holderIri.isDid) {
+                // Verify presentation proof by proof type
+                when (presentationProof) {
+                    is org.trustweave.credential.model.vc.CredentialProof.DataIntegrityProof -> {
+                        val holderIri =
+                            presentation.holder
+                                ?: return VerificationResult.Invalid.InvalidProof(
+                                    credential = presentation.verifiableCredential.first(),
+                                    reason = "DataIntegrityProof presentation requires a holder IRI for key resolution",
+                                    errors = listOf("Presentation holder is required for DataIntegrityProof verification"),
+                                )
+                        if (!holderIri.isDid) {
+                            return VerificationResult.Invalid.InvalidProof(
+                                credential = null,
+                                reason = "Presentation holder '${holderIri.value}' is not a DID",
+                                errors = listOf("Non-DID holder IRI cannot be verified: ${holderIri.value}"),
+                            )
+                        }
+                        presentationProof.expires?.let { exp ->
+                            if (Clock.System.now() - options.clockSkewTolerance > exp) {
+                                return VerificationResult.Invalid.InvalidProof(
+                                    credential = presentation.verifiableCredential.first(),
+                                    reason = "Presentation DataIntegrityProof expired at $exp",
+                                    errors = listOf("Presentation proof expired"),
+                                )
+                            }
+                        }
                         val verificationMethod =
                             PresentationVerification.resolvePresentationProofVerificationMethod(
                                 holderIri = holderIri,
-                                verificationMethodId = proof.verificationMethod,
+                                verificationMethodId = presentationProof.verificationMethod,
                                 didResolver = didResolver,
-                                declaredProofPurpose = proof.proofPurpose,
-                            )
-
-                        if (verificationMethod == null) {
-                            return VerificationResult.Invalid.InvalidProof(
+                                declaredProofPurpose = presentationProof.proofPurpose,
+                            ) ?: return VerificationResult.Invalid.InvalidProof(
                                 credential = null,
                                 reason =
-                                    "Presentation proof verification failed: could not resolve holder DID, " +
-                                        "get verification key for '${holderIri.value}', or the proof's verification " +
-                                        "method/proofPurpose is not authorized for 'authentication'",
+                                    "Presentation proof verification failed: could not resolve holder DID '${holderIri.value}' " +
+                                        "or verification method is not authorized for 'authentication'",
                                 errors =
                                     listOf(
-                                        "Failed to resolve holder '${holderIri.value}' or its verification method is " +
-                                            "not authorized for the 'authentication' proof purpose",
+                                        "Failed to resolve holder '${holderIri.value}' authentication verification method",
                                     ),
                             )
-                        }
 
-                        // Build presentation document without proof for canonicalization
-                        val vpDocument = buildPresentationDocumentWithoutProof(presentation)
-
-                        // Verify signature (covers canonicalized proof options + document,
-                        // per W3C Data Integrity)
-                        val isValid =
-                            PresentationVerification.verifyPresentationSignature(
-                                vpDocument = vpDocument,
-                                proof = proof,
-                                verificationMethod = verificationMethod,
+                        val vpDocument =
+                            org.trustweave.credential.model.vc.W3cJsonCodec.toW3cJson(
+                                presentation,
+                                includeProof = false,
                             )
-
-                        if (!isValid) {
+                        val diEngine =
+                            (engine as? org.trustweave.credential.proof.internal.engines.DataIntegrityProofEngine)
+                                ?: org.trustweave.credential.proof.internal.engines
+                                    .DataIntegrityProofEngine()
+                        if (!diEngine.verifyPresentationDataIntegrityProof(vpDocument, presentationProof, verificationMethod)) {
                             return VerificationResult.Invalid.InvalidProof(
                                 credential = presentation.verifiableCredential.first(),
-                                reason = "Presentation proof signature verification failed",
-                                errors = listOf("Invalid signature on VerifiablePresentation proof"),
+                                reason = "Presentation DataIntegrityProof (${presentationProof.cryptosuite}) signature verification failed",
+                                errors = listOf("Invalid signature on VerifiablePresentation DataIntegrityProof"),
                             )
                         }
-
-                        // F-01: Verify the proof's verificationMethod belongs to the declared holder.
-                        // This prevents an attacker from supplying a valid proof signed by a
-                        // different DID's key while keeping holder binding superficially intact.
-                        // SEC-08: presentation.holder is non-nullable; the prior `!= null` guard
-                        // was vacuous and has been removed.
                         if (options.enforceHolderBinding) {
-                            val holderDid = presentation.holder.value
-                            // F-08: exact DID equality of the pre-fragment part — a prefix
-                            // check would let 'did:example:abcdef#key-1' satisfy holder
-                            // 'did:example:abc'.
+                            val holderDid = holderIri.value
                             if (!PresentationVerification.verificationMethodBelongsToHolder(
-                                    proof.verificationMethod,
+                                    presentationProof.verificationMethod,
                                     holderDid,
                                 )
                             ) {
                                 return VerificationResult.Invalid.InvalidProof(
                                     credential = null,
                                     reason =
-                                        "Presentation proof verificationMethod '${proof.verificationMethod}' " +
+                                        "Presentation proof verificationMethod '${presentationProof.verificationMethod}' " +
                                             "does not belong to holder '$holderDid'",
                                 )
                             }
                         }
-                    } else {
+                    }
+
+                    is org.trustweave.credential.model.vc.CredentialProof.LinkedDataProof -> {
+                        val holderIri =
+                            presentation.holder
+                                ?: return VerificationResult.Invalid.InvalidProof(
+                                    credential = null,
+                                    reason = "LinkedDataProof presentation requires a holder IRI",
+                                    errors = listOf("Presentation holder is null"),
+                                )
+                        if (holderIri.isDid) {
+                            val verificationMethod =
+                                PresentationVerification.resolvePresentationProofVerificationMethod(
+                                    holderIri = holderIri,
+                                    verificationMethodId = presentationProof.verificationMethod,
+                                    didResolver = didResolver,
+                                    declaredProofPurpose = presentationProof.proofPurpose,
+                                )
+
+                            if (verificationMethod == null) {
+                                return VerificationResult.Invalid.InvalidProof(
+                                    credential = null,
+                                    reason =
+                                        "Presentation proof verification failed: could not resolve holder DID, " +
+                                            "get verification key for '${holderIri.value}', or the proof's verification " +
+                                            "method/proofPurpose is not authorized for 'authentication'",
+                                    errors =
+                                        listOf(
+                                            "Failed to resolve holder '${holderIri.value}' or its verification method is " +
+                                                "not authorized for the 'authentication' proof purpose",
+                                        ),
+                                )
+                            }
+
+                            val vpDocument = buildPresentationDocumentWithoutProof(presentation)
+
+                            val isValid =
+                                PresentationVerification.verifyPresentationSignature(
+                                    vpDocument = vpDocument,
+                                    proof = presentationProof,
+                                    verificationMethod = verificationMethod,
+                                )
+
+                            if (!isValid) {
+                                return VerificationResult.Invalid.InvalidProof(
+                                    credential = presentation.verifiableCredential.first(),
+                                    reason = "Presentation proof signature verification failed",
+                                    errors = listOf("Invalid signature on VerifiablePresentation proof"),
+                                )
+                            }
+
+                            if (options.enforceHolderBinding) {
+                                val holderDid = holderIri.value
+                                if (!PresentationVerification.verificationMethodBelongsToHolder(
+                                        presentationProof.verificationMethod,
+                                        holderDid,
+                                    )
+                                ) {
+                                    return VerificationResult.Invalid.InvalidProof(
+                                        credential = null,
+                                        reason =
+                                            "Presentation proof verificationMethod '${presentationProof.verificationMethod}' " +
+                                                "does not belong to holder '$holderDid'",
+                                    )
+                                }
+                            }
+                        } else {
+                            return VerificationResult.Invalid.InvalidProof(
+                                credential = null,
+                                reason = "Presentation holder '${holderIri.value}' is not a DID",
+                                errors = listOf("Non-DID holder IRI cannot be verified: ${holderIri.value}"),
+                            )
+                        }
+                    }
+
+                    is org.trustweave.credential.model.vc.CredentialProof.JwtProof -> {
+                        val joseEngine =
+                            (engine as? org.trustweave.credential.proof.internal.engines.VcJoseProofEngine)
+                                ?: org.trustweave.credential.proof.internal.engines
+                                    .VcJoseProofEngine()
+                        joseEngine
+                            .verifyPresentationJwt(
+                                presentation = presentation,
+                                proof = presentationProof,
+                                didResolver = didResolver,
+                            )?.let { return it }
+                    }
+
+                    is org.trustweave.credential.model.vc.CredentialProof.CoseProof -> {
+                        val coseEngine =
+                            (engine as? org.trustweave.credential.proof.internal.engines.VcCoseProofEngine)
+                                ?: org.trustweave.credential.proof.internal.engines
+                                    .VcCoseProofEngine()
+                        coseEngine
+                            .verifyPresentationCose(
+                                presentation = presentation,
+                                proof = presentationProof,
+                                didResolver = didResolver,
+                            )?.let { return it }
+                    }
+
+                    is org.trustweave.credential.model.vc.CredentialProof.SdJwtVcProof -> {
+                        PresentationVerification
+                            .verifySdJwtKeyBinding(
+                                presentation = presentation,
+                                proof = presentationProof,
+                                options = options,
+                                didResolver = didResolver,
+                            )?.let { return it }
+                    }
+
+                    else -> {
+                        val proofTypeName = presentationProof::class.simpleName
                         return VerificationResult.Invalid.InvalidProof(
-                            credential = null,
-                            reason = "Presentation holder '${holderIri.value}' is not a DID",
-                            errors = listOf("Non-DID holder IRI cannot be verified: ${holderIri.value}"),
+                            credential = presentation.verifiableCredential.first(),
+                            reason = "Unsupported presentation proof type: $proofTypeName",
+                            errors = listOf("Presentation proof type '$proofTypeName' is not supported for verification"),
                         )
                     }
-                } else if (presentationProof is org.trustweave.credential.model.vc.CredentialProof.SdJwtVcProof) {
-                    // SD-JWT-VC presentations carry holder binding as a Key Binding JWT
-                    // (KB-JWT) appended to the compact SD-JWT. Verify its signature against
-                    // the holder's DID keys, plus sd_hash/iat. The KB-JWT nonce/aud are
-                    // checked against expectedChallenge/expectedDomain further below.
-                    PresentationVerification
-                        .verifySdJwtKeyBinding(
-                            presentation = presentation,
-                            proof = presentationProof,
-                            options = options,
-                            didResolver = didResolver,
-                        )?.let { return it }
-                } else {
-                    val proofTypeName = presentation.proof!!::class.simpleName
-                    return VerificationResult.Invalid.InvalidProof(
-                        credential = presentation.verifiableCredential.first(),
-                        reason = "Unsupported presentation proof type: $proofTypeName",
-                        errors = listOf("Presentation proof type '$proofTypeName' is not supported for verification"),
-                    )
                 }
             }
         }
@@ -489,7 +572,13 @@ internal class DefaultCredentialService(
 
         // Holder binding: presentation.holder must match each credential's credentialSubject.id
         if (options.enforceHolderBinding) {
-            val holderIri = presentation.holder
+            val holderIri =
+                presentation.holder
+                    ?: return VerificationResult.Invalid.InvalidProof(
+                        credential = null,
+                        reason = "Holder binding failed: presentation has no holder IRI",
+                        errors = listOf("presentation.holder is null while enforceHolderBinding is true"),
+                    )
             for (credential in presentation.verifiableCredential) {
                 val subjectId = credential.credentialSubject.id
                 if (subjectId == null || subjectId.value != holderIri.value) {
@@ -591,14 +680,9 @@ internal class DefaultCredentialService(
 
     // Helper methods for presentation verification
 
-    private fun buildPresentationDocumentWithoutProof(presentation: VerifiablePresentation): kotlinx.serialization.json.JsonObject {
-        val fullJson = json.encodeToJsonElement(VerifiablePresentation.serializer(), presentation).jsonObject
-        return kotlinx.serialization.json.buildJsonObject {
-            fullJson.entries.forEach { (k, v) ->
-                if (k != "proof") put(k, v)
-            }
-        }
-    }
+    private fun buildPresentationDocumentWithoutProof(presentation: VerifiablePresentation): kotlinx.serialization.json.JsonObject =
+        org.trustweave.credential.model.vc.W3cJsonCodec
+            .toW3cJson(presentation, includeProof = false)
 
     override suspend fun status(
         credential: VerifiableCredential,

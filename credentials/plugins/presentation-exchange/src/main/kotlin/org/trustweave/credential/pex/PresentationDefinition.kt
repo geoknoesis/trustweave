@@ -106,7 +106,9 @@ data class Format(
 
 /** Algorithm (alg) constraint for JWT-based formats. */
 @Serializable
-data class AlgorithmConstraint(val alg: List<String>)
+data class AlgorithmConstraint(
+    val alg: List<String>,
+)
 
 /** Proof-type constraint for Linked Data Proof formats. */
 @Serializable
@@ -132,22 +134,31 @@ data class SubmissionRequirement(
 /** Rule that governs how many credentials from a group satisfy a [SubmissionRequirement]. */
 @Serializable
 enum class SubmissionRule {
-    @SerialName("all") ALL,
-    @SerialName("pick") PICK,
+    @SerialName("all")
+    ALL,
+
+    @SerialName("pick")
+    PICK,
 }
 
 /** Disclosure limit for selective disclosure credentials. */
 @Serializable
 enum class LimitDisclosure {
-    @SerialName("required") REQUIRED,
-    @SerialName("preferred") PREFERRED,
+    @SerialName("required")
+    REQUIRED,
+
+    @SerialName("preferred")
+    PREFERRED,
 }
 
 /** Whether a constraint is required or merely preferred. */
 @Serializable
 enum class Optionality {
-    @SerialName("required") REQUIRED,
-    @SerialName("preferred") PREFERRED,
+    @SerialName("required")
+    REQUIRED,
+
+    @SerialName("preferred")
+    PREFERRED,
 }
 
 /** Asserts that certain fields belong to the holder. */

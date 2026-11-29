@@ -361,7 +361,10 @@ internal class InMemoryCredentialRevocationManager : CredentialRevocationManager
         val bitSet =
             when (metadata.purpose) {
                 StatusPurpose.REVOCATION -> revocationData[statusListId]
-                StatusPurpose.SUSPENSION -> suspensionData[statusListId]
+                StatusPurpose.SUSPENSION,
+                StatusPurpose.REFRESH,
+                StatusPurpose.MESSAGE,
+                -> suspensionData[statusListId]
             } ?: return null
 
         val indices = credentialToIndex[statusListId] ?: emptyMap()
@@ -427,7 +430,10 @@ internal class InMemoryCredentialRevocationManager : CredentialRevocationManager
         val currentBitSet =
             when (metadata.purpose) {
                 StatusPurpose.REVOCATION -> revocationData[statusListId]
-                StatusPurpose.SUSPENSION -> suspensionData[statusListId]
+                StatusPurpose.SUSPENSION,
+                StatusPurpose.REFRESH,
+                StatusPurpose.MESSAGE,
+                -> suspensionData[statusListId]
             } ?: throw IllegalArgumentException("Status list data not found: ${statusListId.value}")
 
         val newSize = metadata.size + additionalSize
@@ -444,7 +450,10 @@ internal class InMemoryCredentialRevocationManager : CredentialRevocationManager
         // Update storage
         when (metadata.purpose) {
             StatusPurpose.REVOCATION -> revocationData[statusListId] = newBitSet
-            StatusPurpose.SUSPENSION -> suspensionData[statusListId] = newBitSet
+            StatusPurpose.SUSPENSION,
+            StatusPurpose.REFRESH,
+            StatusPurpose.MESSAGE,
+            -> suspensionData[statusListId] = newBitSet
         }
 
         // Update metadata

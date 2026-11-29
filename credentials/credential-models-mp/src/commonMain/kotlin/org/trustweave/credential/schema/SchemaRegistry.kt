@@ -1,10 +1,10 @@
 package org.trustweave.credential.schema
 
+import kotlinx.serialization.json.JsonObject
 import org.trustweave.credential.identifiers.SchemaId
-import org.trustweave.credential.model.vc.VerifiableCredential
 import org.trustweave.credential.model.Claims
 import org.trustweave.credential.model.SchemaFormat
-import kotlinx.serialization.json.JsonObject
+import org.trustweave.credential.model.vc.VerifiableCredential
 
 /**
  * Schema registry for managing credential schemas.
@@ -49,7 +49,7 @@ interface SchemaRegistry {
     suspend fun registerSchema(
         schemaId: SchemaId,
         format: SchemaFormat,
-        definition: JsonObject
+        definition: JsonObject,
     ): SchemaRegistrationResult
 
     /**
@@ -78,7 +78,7 @@ interface SchemaRegistry {
      */
     suspend fun validate(
         credential: org.trustweave.credential.model.vc.VerifiableCredential,
-        schemaId: SchemaId
+        schemaId: SchemaId,
     ): SchemaValidationResult
 
     /**
@@ -91,7 +91,7 @@ interface SchemaRegistry {
      */
     suspend fun validateClaims(
         claims: Claims,
-        schemaId: SchemaId
+        schemaId: SchemaId,
     ): SchemaValidationResult
 
     /**
@@ -123,4 +123,3 @@ interface SchemaRegistry {
      */
     suspend fun clear()
 }
-

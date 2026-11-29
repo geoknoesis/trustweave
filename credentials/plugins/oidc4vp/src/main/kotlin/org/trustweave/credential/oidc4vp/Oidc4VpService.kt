@@ -1737,10 +1737,12 @@ class Oidc4VpService private constructor(
                 sec1.size == 33 && (sec1[0] == 0x02.toByte() || sec1[0] == 0x03.toByte()) -> {
                     val xVal = java.math.BigInteger(1, sec1.copyOfRange(1, 33))
                     if (xVal >= P256_PRIME) return null
-                    val rhs = xVal.modPow(java.math.BigInteger.valueOf(3), P256_PRIME)
-                        .add(P256_A.multiply(xVal))
-                        .add(P256_B)
-                        .mod(P256_PRIME)
+                    val rhs =
+                        xVal
+                            .modPow(java.math.BigInteger.valueOf(3), P256_PRIME)
+                            .add(P256_A.multiply(xVal))
+                            .add(P256_B)
+                            .mod(P256_PRIME)
                     var yVal = rhs.modPow(P256_SQRT_EXPONENT, P256_PRIME)
                     if (yVal.multiply(yVal).mod(P256_PRIME) != rhs) return null
                     val wantOdd = sec1[0] == 0x03.toByte()
@@ -1753,10 +1755,12 @@ class Oidc4VpService private constructor(
                     val xVal = java.math.BigInteger(1, sec1.copyOfRange(1, 33))
                     val yVal = java.math.BigInteger(1, sec1.copyOfRange(33, 65))
                     if (xVal >= P256_PRIME || yVal >= P256_PRIME) return null
-                    val rhs = xVal.modPow(java.math.BigInteger.valueOf(3), P256_PRIME)
-                        .add(P256_A.multiply(xVal))
-                        .add(P256_B)
-                        .mod(P256_PRIME)
+                    val rhs =
+                        xVal
+                            .modPow(java.math.BigInteger.valueOf(3), P256_PRIME)
+                            .add(P256_A.multiply(xVal))
+                            .add(P256_B)
+                            .mod(P256_PRIME)
                     if (yVal.multiply(yVal).mod(P256_PRIME) != rhs) return null
                     xVal to yVal
                 }
@@ -2085,9 +2089,15 @@ class Oidc4VpService private constructor(
         keyId: String,
         authorizationRequest: AuthorizationRequest,
     ): String {
+        val vpContext =
+            if (credentials.any { it.isVc2 }) {
+                "https://www.w3.org/ns/credentials/v2"
+            } else {
+                W3C_CREDENTIALS_V1_CONTEXT
+            }
         val vp =
             buildJsonObject {
-                put("@context", JsonArray(listOf(JsonPrimitive(W3C_CREDENTIALS_V1_CONTEXT))))
+                put("@context", JsonArray(listOf(JsonPrimitive(vpContext))))
                 put("type", JsonArray(listOf(JsonPrimitive("VerifiablePresentation"))))
                 put("holder", holderDid)
                 put("verifiableCredential", JsonArray(credentials.map { credentialToW3cJson(it) }))
@@ -2221,10 +2231,12 @@ class Oidc4VpService private constructor(
      * (OID4VP v1.0 Appendix B): `jwt_vc_json`, `ldp_vc`, `vc+sd-jwt`, `mso_mdoc`.
      */
     private fun credentialFormatOf(credential: VerifiableCredential): String =
-        when (credential.proof) {
+        when (val proof = credential.proof) {
             is CredentialProof.SdJwtVcProof -> "vc+sd-jwt"
             is CredentialProof.MdocProof -> "mso_mdoc"
             is CredentialProof.JwtProof -> "jwt_vc_json"
+            is CredentialProof.CoseProof -> "vc+cose"
+            is CredentialProof.DataIntegrityProof -> "ldp_vc"
             else -> "ldp_vc"
         }
 

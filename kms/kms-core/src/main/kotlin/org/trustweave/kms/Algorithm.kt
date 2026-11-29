@@ -41,6 +41,7 @@ sealed class Algorithm(
                         else -> SecurityLevel.STANDARD
                     }
                 Ed25519, Secp256k1, P256, P384, P521, BLS12_381 -> SecurityLevel.STANDARD
+                MlDsa44, MlDsa65, MlDsa87, SlhDsa -> SecurityLevel.HIGH
                 is Custom -> SecurityLevel.STANDARD // Unknown security level for custom algorithms
             }
 
@@ -56,6 +57,7 @@ sealed class Algorithm(
                 P384 -> "P-384"
                 P521 -> "P-521"
                 BLS12_381 -> "BLS12-381"
+                MlDsa44, MlDsa65, MlDsa87, SlhDsa -> null
                 is RSA -> null // RSA is not an elliptic-curve algorithm
                 is Custom -> null // Custom algorithms have no defined curve
             }
@@ -131,6 +133,15 @@ sealed class Algorithm(
     @Suppress("ktlint:standard:class-naming")
     object BLS12_381 : Algorithm("BLS12-381")
 
+    // Post-Quantum Cryptography algorithms (NIST FIPS 204 ML-DSA & FIPS 205 SLH-DSA)
+    object MlDsa44 : Algorithm("ML-DSA-44")
+
+    object MlDsa65 : Algorithm("ML-DSA-65")
+
+    object MlDsa87 : Algorithm("ML-DSA-87")
+
+    object SlhDsa : Algorithm("SLH-DSA-SHA2-128s")
+
     // Custom algorithm (for extensibility)
     data class Custom(
         val customName: String,
@@ -184,6 +195,11 @@ sealed class Algorithm(
                 "P521",
                 "BLS12-381",
                 "BLS12_381",
+                "ML-DSA-44",
+                "ML-DSA-65",
+                "ML-DSA-87",
+                "SLH-DSA",
+                "SLH-DSA-SHA2-128S",
                 "RSA-2048",
                 "RSA-3072",
                 "RSA-4096",
@@ -205,6 +221,10 @@ sealed class Algorithm(
                 "P-384", "P384" -> P384
                 "P-521", "P521" -> P521
                 "BLS12-381", "BLS12_381" -> BLS12_381
+                "ML-DSA-44" -> MlDsa44
+                "ML-DSA-65" -> MlDsa65
+                "ML-DSA-87" -> MlDsa87
+                "SLH-DSA", "SLH-DSA-SHA2-128S" -> SlhDsa
                 else -> {
                     // Try RSA
                     if (upperName.startsWith("RSA")) {

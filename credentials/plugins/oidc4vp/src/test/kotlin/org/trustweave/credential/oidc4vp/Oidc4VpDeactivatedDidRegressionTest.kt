@@ -50,7 +50,8 @@ class Oidc4VpDeactivatedDidRegressionTest {
             val ecKey = ECKeyGenerator(Curve.P_256).keyID(kid).generate()
 
             val claims =
-                JWTClaimsSet.Builder()
+                JWTClaimsSet
+                    .Builder()
                     .issuer(clientDid.value)
                     .claim("client_id", clientDid.value)
                     .claim("client_id_scheme", "did")

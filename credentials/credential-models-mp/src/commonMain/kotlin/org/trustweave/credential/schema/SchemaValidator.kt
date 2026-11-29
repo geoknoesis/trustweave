@@ -1,9 +1,9 @@
 package org.trustweave.credential.schema
 
+import kotlinx.serialization.json.JsonObject
 import org.trustweave.credential.identifiers.SchemaId
 import org.trustweave.credential.model.Claims
 import org.trustweave.credential.model.SchemaFormat
-import kotlinx.serialization.json.JsonObject
 
 /**
  * Pluggable schema validator interface.
@@ -34,7 +34,7 @@ interface SchemaValidator {
      */
     suspend fun validate(
         credential: org.trustweave.credential.model.vc.VerifiableCredential,
-        schema: JsonObject
+        schema: JsonObject,
     ): SchemaValidationResult
 
     /**
@@ -46,7 +46,7 @@ interface SchemaValidator {
      */
     suspend fun validateClaims(
         claims: Claims,
-        schema: JsonObject
+        schema: JsonObject,
     ): SchemaValidationResult
 }
 
@@ -60,7 +60,7 @@ interface SchemaValidator {
 data class SchemaValidationResult(
     val valid: Boolean,
     val errors: List<SchemaValidationError> = emptyList(),
-    val warnings: List<String> = emptyList()
+    val warnings: List<String> = emptyList(),
 )
 
 /**
@@ -73,7 +73,7 @@ data class SchemaValidationResult(
 data class SchemaValidationError(
     val path: String,
     val message: String,
-    val code: String? = null
+    val code: String? = null,
 )
 
 /**
@@ -82,5 +82,5 @@ data class SchemaValidationError(
 data class SchemaRegistrationResult(
     val success: Boolean,
     val schemaId: SchemaId? = null,
-    val error: String? = null
+    val error: String? = null,
 )

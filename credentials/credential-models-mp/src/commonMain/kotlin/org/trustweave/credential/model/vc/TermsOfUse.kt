@@ -18,8 +18,7 @@ import kotlinx.serialization.json.JsonElement
  */
 @Serializable
 data class TermsOfUse(
-    val id: String? = null,  // IRI reference to terms
-    val type: String? = null,  // e.g., "IssuerPolicy"
-    val additionalProperties: Map<String, JsonElement> = emptyMap()
+    val id: String? = null, // IRI reference to terms
+    val type: String? = null, // e.g., "IssuerPolicy"
+    val additionalProperties: Map<String, JsonElement> = emptyMap(),
 )
-

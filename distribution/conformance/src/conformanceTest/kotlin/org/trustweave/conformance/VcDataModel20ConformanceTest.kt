@@ -17,7 +17,6 @@ import kotlin.time.Duration.Companion.hours
 @Tag("conformance")
 @Tag("vc-data-model-2.0")
 class VcDataModel20ConformanceTest {
-
     private fun buildTestVc(
         types: List<String> = listOf("VerifiableCredential"),
         issuerDid: String = "did:key:z6MkTestIssuer",
@@ -57,7 +56,10 @@ class VcDataModel20ConformanceTest {
     fun `TC-03 VC issuer is present`() {
         val vc = buildTestVc()
         assertNotNull(vc.issuer)
-        assertTrue(vc.issuer.id.value.isNotBlank())
+        assertTrue(
+            vc.issuer.id.value
+                .isNotBlank(),
+        )
     }
 
     @Test
@@ -90,7 +92,11 @@ class VcDataModel20ConformanceTest {
     @Test
     fun `TC-08 VC serialises and deserialises correctly`() {
         val vc = buildTestVc()
-        val json = Json { serializersModule = SerializationModule.default; ignoreUnknownKeys = true }
+        val json =
+            Json {
+                serializersModule = SerializationModule.default
+                ignoreUnknownKeys = true
+            }
         val serialized = json.encodeToString(VerifiableCredential.serializer(), vc)
         val parsed = json.decodeFromString(VerifiableCredential.serializer(), serialized)
         assertEquals(vc.context, parsed.context)

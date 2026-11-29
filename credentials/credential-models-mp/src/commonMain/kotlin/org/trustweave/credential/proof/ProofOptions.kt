@@ -48,7 +48,6 @@ data class ProofOptions(
      * - `capabilityDelegation` - proof for delegating a capability
      */
     val purpose: ProofPurpose = ProofPurpose.AssertionMethod,
-
     /**
      * Challenge (nonce) for non-repudiation.
      *
@@ -56,7 +55,6 @@ data class ProofOptions(
      * by the verifier during presentation flows.
      */
     val challenge: String? = null,
-
     /**
      * Domain binding string.
      *
@@ -64,7 +62,6 @@ data class ProofOptions(
      * attacks. Common in OID4VP flows.
      */
     val domain: String? = null,
-
     /**
      * Verification method identifier (optional).
      *
@@ -73,7 +70,6 @@ data class ProofOptions(
      * the issuer's DID Document or other context.
      */
     val verificationMethod: String? = null,
-
     /**
      * Additional proof suite-specific options.
      *
@@ -89,21 +85,20 @@ data class ProofOptions(
      * }
      * ```
      */
-    val additionalOptions: Map<String, Any?> = emptyMap()
+    val additionalOptions: Map<String, Any?> = emptyMap(),
 ) {
     /**
      * Copy with additional options merged.
      */
-    fun withAdditionalOption(key: String, value: Any?): ProofOptions {
-        return copy(additionalOptions = additionalOptions + (key to value))
-    }
+    fun withAdditionalOption(
+        key: String,
+        value: Any?,
+    ): ProofOptions = copy(additionalOptions = additionalOptions + (key to value))
 
     /**
      * Copy with additional options merged.
      */
-    fun withAdditionalOptions(options: Map<String, Any?>): ProofOptions {
-        return copy(additionalOptions = additionalOptions + options)
-    }
+    fun withAdditionalOptions(options: Map<String, Any?>): ProofOptions = copy(additionalOptions = additionalOptions + options)
 }
 
 /**
@@ -142,19 +137,22 @@ enum class ProofPurpose {
     /**
      * Capability delegation - proof for delegating a capability.
      */
-    CapabilityDelegation;
+    CapabilityDelegation,
+
+    ;
 
     /**
      * Get the standard string representation.
      */
     val standardValue: String
-        get() = when (this) {
-            AssertionMethod -> "assertionMethod"
-            Authentication -> "authentication"
-            KeyAgreement -> "keyAgreement"
-            CapabilityInvocation -> "capabilityInvocation"
-            CapabilityDelegation -> "capabilityDelegation"
-        }
+        get() =
+            when (this) {
+                AssertionMethod -> "assertionMethod"
+                Authentication -> "authentication"
+                KeyAgreement -> "keyAgreement"
+                CapabilityInvocation -> "capabilityInvocation"
+                CapabilityDelegation -> "capabilityDelegation"
+            }
 
     companion object {
         /**
@@ -167,8 +165,8 @@ enum class ProofPurpose {
          *
          * @return ProofPurpose if found, null otherwise
          */
-        fun fromString(value: String): ProofPurpose? {
-            return when (value) {
+        fun fromString(value: String): ProofPurpose? =
+            when (value) {
                 "assertionMethod" -> AssertionMethod
                 "authentication" -> Authentication
                 "keyAgreement" -> KeyAgreement
@@ -176,7 +174,6 @@ enum class ProofPurpose {
                 "capabilityDelegation" -> CapabilityDelegation
                 else -> null
             }
-        }
     }
 }
 
@@ -233,22 +230,24 @@ class ProofOptionsBuilder {
     /**
      * Add additional option.
      */
-    fun option(key: String, value: Any?) {
+    fun option(
+        key: String,
+        value: Any?,
+    ) {
         additionalOptions[key] = value
     }
 
     /**
      * Build the proof options.
      */
-    fun build(): ProofOptions {
-        return ProofOptions(
+    fun build(): ProofOptions =
+        ProofOptions(
             purpose = purpose,
             challenge = challenge,
             domain = domain,
             verificationMethod = verificationMethod,
-            additionalOptions = additionalOptions
+            additionalOptions = additionalOptions,
         )
-    }
 }
 
 /**
@@ -261,12 +260,11 @@ class ProofOptionsBuilder {
  * val options = proofOptionsForIssuance()
  * ```
  */
-fun proofOptionsForIssuance(
-    verificationMethod: String? = null
-): ProofOptions = ProofOptions(
-    purpose = ProofPurpose.AssertionMethod,
-    verificationMethod = verificationMethod
-)
+fun proofOptionsForIssuance(verificationMethod: String? = null): ProofOptions =
+    ProofOptions(
+        purpose = ProofPurpose.AssertionMethod,
+        verificationMethod = verificationMethod,
+    )
 
 /**
  * Create proof options for authentication.
@@ -284,13 +282,14 @@ fun proofOptionsForIssuance(
 fun proofOptionsForAuthentication(
     challenge: String,
     domain: String? = null,
-    verificationMethod: String? = null
-): ProofOptions = ProofOptions(
-    purpose = ProofPurpose.Authentication,
-    challenge = challenge,
-    domain = domain,
-    verificationMethod = verificationMethod
-)
+    verificationMethod: String? = null,
+): ProofOptions =
+    ProofOptions(
+        purpose = ProofPurpose.Authentication,
+        challenge = challenge,
+        domain = domain,
+        verificationMethod = verificationMethod,
+    )
 
 /**
  * Create proof options for presentation.
@@ -309,7 +308,7 @@ fun proofOptionsForAuthentication(
 fun proofOptionsForPresentation(
     challenge: String,
     domain: String? = null,
-    verificationMethod: String? = null
+    verificationMethod: String? = null,
 ): ProofOptions = proofOptionsForAuthentication(challenge, domain, verificationMethod)
 
 /**
@@ -324,12 +323,11 @@ fun proofOptionsForPresentation(
  * )
  * ```
  */
-fun proofOptionsForKeyAgreement(
-    verificationMethod: String? = null
-): ProofOptions = ProofOptions(
-    purpose = ProofPurpose.KeyAgreement,
-    verificationMethod = verificationMethod
-)
+fun proofOptionsForKeyAgreement(verificationMethod: String? = null): ProofOptions =
+    ProofOptions(
+        purpose = ProofPurpose.KeyAgreement,
+        verificationMethod = verificationMethod,
+    )
 
 /**
  * Create proof options for capability invocation.
@@ -345,12 +343,13 @@ fun proofOptionsForKeyAgreement(
  */
 fun proofOptionsForCapabilityInvocation(
     challenge: String? = null,
-    verificationMethod: String? = null
-): ProofOptions = ProofOptions(
-    purpose = ProofPurpose.CapabilityInvocation,
-    challenge = challenge,
-    verificationMethod = verificationMethod
-)
+    verificationMethod: String? = null,
+): ProofOptions =
+    ProofOptions(
+        purpose = ProofPurpose.CapabilityInvocation,
+        challenge = challenge,
+        verificationMethod = verificationMethod,
+    )
 
 /**
  * Create proof options for capability delegation.
@@ -364,12 +363,11 @@ fun proofOptionsForCapabilityInvocation(
  * )
  * ```
  */
-fun proofOptionsForCapabilityDelegation(
-    verificationMethod: String? = null
-): ProofOptions = ProofOptions(
-    purpose = ProofPurpose.CapabilityDelegation,
-    verificationMethod = verificationMethod
-)
+fun proofOptionsForCapabilityDelegation(verificationMethod: String? = null): ProofOptions =
+    ProofOptions(
+        purpose = ProofPurpose.CapabilityDelegation,
+        verificationMethod = verificationMethod,
+    )
 
 /**
  * Generate a random challenge (nonce) for proof options.
@@ -384,6 +382,4 @@ fun proofOptionsForCapabilityDelegation(
  * ```
  */
 @OptIn(ExperimentalUuidApi::class)
-fun generateChallenge(): String {
-    return Uuid.random().toString()
-}
+fun generateChallenge(): String = Uuid.random().toString()

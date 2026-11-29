@@ -1,8 +1,8 @@
 package org.trustweave.credential.exchange.result
 
-import org.trustweave.credential.identifiers.ExchangeProtocolName
 import org.trustweave.credential.exchange.ExchangeOperation
 import org.trustweave.credential.exchange.model.ExchangeMessageType
+import org.trustweave.credential.identifiers.ExchangeProtocolName
 
 /**
  * Result of an exchange operation.
@@ -28,7 +28,9 @@ sealed class ExchangeResult<out T> {
     /**
      * Successful operation result.
      */
-    data class Success<T>(val value: T) : ExchangeResult<T>()
+    data class Success<T>(
+        val value: T,
+    ) : ExchangeResult<T>()
 
     /**
      * Failed operation result.
@@ -41,23 +43,28 @@ sealed class ExchangeResult<out T> {
          * Protocol is not registered or not available.
          */
         data class ProtocolNotSupported(
-                val protocolName: ExchangeProtocolName,
-                val availableProtocols: List<ExchangeProtocolName> = emptyList(),
+            val protocolName: ExchangeProtocolName,
+            val availableProtocols: List<ExchangeProtocolName> = emptyList(),
             override val errors: List<String> = emptyList(),
-            override val warnings: List<String> = emptyList()
+            override val warnings: List<String> = emptyList(),
         ) : Failure() {
             constructor(
                 protocolName: ExchangeProtocolName,
-                availableProtocols: List<ExchangeProtocolName> = emptyList()
+                availableProtocols: List<ExchangeProtocolName> = emptyList(),
             ) : this(
                 protocolName = protocolName,
                 availableProtocols = availableProtocols,
-                errors = if (availableProtocols.isEmpty()) {
-                    listOf("Protocol '${protocolName.value}' not registered. No protocols available.")
-                } else {
-                    listOf("Protocol '${protocolName.value}' not registered. Available: ${availableProtocols.joinToString(", ") { it.value }}")
-                },
-                warnings = emptyList()
+                errors =
+                    if (availableProtocols.isEmpty()) {
+                        listOf("Protocol '${protocolName.value}' not registered. No protocols available.")
+                    } else {
+                        listOf(
+                            "Protocol '${protocolName.value}' not registered. Available: ${availableProtocols.joinToString(
+                                ", ",
+                            ) { it.value }}",
+                        )
+                    },
+                warnings = emptyList(),
             )
         }
 
@@ -65,11 +72,11 @@ sealed class ExchangeResult<out T> {
          * Protocol does not support the requested operation.
          */
         data class OperationNotSupported(
-                val protocolName: ExchangeProtocolName,
-                val operation: ExchangeOperation,
+            val protocolName: ExchangeProtocolName,
+            val operation: ExchangeOperation,
             val supportedOperations: List<ExchangeOperation> = emptyList(),
             override val errors: List<String> = emptyList(),
-            override val warnings: List<String> = emptyList()
+            override val warnings: List<String> = emptyList(),
         ) : Failure()
 
         /**
@@ -79,7 +86,7 @@ sealed class ExchangeResult<out T> {
             val field: String,
             val reason: String,
             override val errors: List<String> = emptyList(),
-            override val warnings: List<String> = emptyList()
+            override val warnings: List<String> = emptyList(),
         ) : Failure()
 
         /**
@@ -89,7 +96,7 @@ sealed class ExchangeResult<out T> {
             val messageId: String,
             val messageType: ExchangeMessageType? = null,
             override val errors: List<String> = emptyList(),
-            override val warnings: List<String> = emptyList()
+            override val warnings: List<String> = emptyList(),
         ) : Failure()
 
         /**
@@ -99,7 +106,7 @@ sealed class ExchangeResult<out T> {
             val reason: String,
             override val errors: List<String> = emptyList(),
             override val warnings: List<String> = emptyList(),
-            val cause: Throwable? = null
+            val cause: Throwable? = null,
         ) : Failure()
 
         /**
@@ -109,7 +116,7 @@ sealed class ExchangeResult<out T> {
             val reason: String,
             override val errors: List<String> = emptyList(),
             override val warnings: List<String> = emptyList(),
-            val cause: Throwable? = null
+            val cause: Throwable? = null,
         ) : Failure()
     }
 
@@ -145,91 +152,83 @@ inline fun <T> ExchangeResult<T>.onFailure(action: (ExchangeResult.Failure) -> U
 /**
  * Extension function to get value or throw exception.
  */
-fun <T> ExchangeResult<T>.getOrThrow(): T {
-    return when (this) {
+fun <T> ExchangeResult<T>.getOrThrow(): T =
+    when (this) {
         is ExchangeResult.Success -> value
         is ExchangeResult.Failure -> throw IllegalStateException(
-            "Exchange operation failed: ${errors.joinToString("; ")}"
+            "Exchange operation failed: ${errors.joinToString("; ")}",
         )
     }
-}
 
 /**
  * Extension function to get value or null.
  */
-fun <T> ExchangeResult<T>.getOrNull(): T? {
-    return when (this) {
+fun <T> ExchangeResult<T>.getOrNull(): T? =
+    when (this) {
         is ExchangeResult.Success -> value
         is ExchangeResult.Failure -> null
     }
-}
 
 /**
  * Map over success value.
  */
-inline fun <T, R> ExchangeResult<T>.map(transform: (T) -> R): ExchangeResult<R> {
-    return when (this) {
+inline fun <T, R> ExchangeResult<T>.map(transform: (T) -> R): ExchangeResult<R> =
+    when (this) {
         is ExchangeResult.Success -> ExchangeResult.Success(transform(value))
         is ExchangeResult.Failure -> this
     }
-}
 
 /**
  * FlatMap (monadic bind).
  */
-inline fun <T, R> ExchangeResult<T>.flatMap(transform: (T) -> ExchangeResult<R>): ExchangeResult<R> {
-    return when (this) {
+inline fun <T, R> ExchangeResult<T>.flatMap(transform: (T) -> ExchangeResult<R>): ExchangeResult<R> =
+    when (this) {
         is ExchangeResult.Success -> transform(value)
         is ExchangeResult.Failure -> this
     }
-}
 
 /**
  * Fold (pattern matching as expression).
  */
 inline fun <T, R> ExchangeResult<T>.fold(
     onFailure: (ExchangeResult.Failure) -> R,
-    onSuccess: (T) -> R
-): R {
-    return when (this) {
+    onSuccess: (T) -> R,
+): R =
+    when (this) {
         is ExchangeResult.Success -> onSuccess(value)
         is ExchangeResult.Failure -> onFailure(this)
     }
-}
 
 /**
  * Recover from specific failures.
  */
 inline fun <T> ExchangeResult<T>.recover(
     predicate: (ExchangeResult.Failure) -> Boolean,
-    transform: (ExchangeResult.Failure) -> T
-): ExchangeResult<T> {
-    return when (this) {
+    transform: (ExchangeResult.Failure) -> T,
+): ExchangeResult<T> =
+    when (this) {
         is ExchangeResult.Success -> this
-        is ExchangeResult.Failure -> if (predicate(this)) {
-            ExchangeResult.Success(transform(this))
-        } else {
-            this
-        }
+        is ExchangeResult.Failure ->
+            if (predicate(this)) {
+                ExchangeResult.Success(transform(this))
+            } else {
+                this
+            }
     }
-}
 
 /**
  * Recover from failures by providing alternative result.
  */
-inline fun <T> ExchangeResult<T>.recoverCatching(
-    transform: (ExchangeResult.Failure) -> ExchangeResult<T>
-): ExchangeResult<T> {
-    return when (this) {
+inline fun <T> ExchangeResult<T>.recoverCatching(transform: (ExchangeResult.Failure) -> ExchangeResult<T>): ExchangeResult<T> =
+    when (this) {
         is ExchangeResult.Success -> this
-        is ExchangeResult.Failure -> try {
-            transform(this)
-        } catch (e: Exception) {
-            ExchangeResult.Failure.Unknown(
-                reason = "Exception during recovery: ${e.message}",
-                cause = e
-            )
-        }
+        is ExchangeResult.Failure ->
+            try {
+                transform(this)
+            } catch (e: Exception) {
+                ExchangeResult.Failure.Unknown(
+                    reason = "Exception during recovery: ${e.message}",
+                    cause = e,
+                )
+            }
     }
-}
-

@@ -37,24 +37,44 @@ sealed class VerificationResult {
      */
     data class Valid(
         override val credential: VerifiableCredential,
-        val issuerIri: Iri,  // Issuer IRI (typically DID, but can be URI/URN)
-        val subjectIri: Iri?,  // Subject IRI (typically DID, but can be URI/URN)
+        val issuerIri: Iri, // Issuer IRI (typically DID, but can be URI/URN)
+        val subjectIri: Iri?, // Subject IRI (typically DID, but can be URI/URN)
         val issuedAt: Instant,
         val expiresAt: Instant?,
         val warnings: List<String> = emptyList(),
-        val formatMetadata: Map<String, JsonElement> = emptyMap()
+        val formatMetadata: Map<String, JsonElement> = emptyMap(),
     ) : VerificationResult() {
         /**
          * Convenience: Get issuer as DID if it is a DID.
          */
         val issuerDid: Did?
-            get() = if (issuerIri.isDid) try { Did(issuerIri.value) } catch (e: IllegalArgumentException) { null } else null
+            get() =
+                if (issuerIri.isDid) {
+                    try {
+                        Did(issuerIri.value)
+                    } catch (e: IllegalArgumentException) {
+                        null
+                    }
+                } else {
+                    null
+                }
 
         /**
          * Convenience: Get subject as DID if it is a DID.
          */
         val subjectDid: Did?
-            get() = subjectIri?.let { if (it.isDid) try { Did(it.value) } catch (e: IllegalArgumentException) { null } else null }
+            get() =
+                subjectIri?.let {
+                    if (it.isDid) {
+                        try {
+                            Did(it.value)
+                        } catch (e: IllegalArgumentException) {
+                            null
+                        }
+                    } else {
+                        null
+                    }
+                }
     }
 
     /**
@@ -74,7 +94,7 @@ sealed class VerificationResult {
             val reason: String,
             override val errors: List<String> = emptyList(),
             override val warnings: List<String> = emptyList(),
-            val formatSpecificError: JsonElement? = null
+            val formatSpecificError: JsonElement? = null,
         ) : Invalid()
 
         /**
@@ -84,7 +104,7 @@ sealed class VerificationResult {
             override val credential: VerifiableCredential,
             val expiredAt: Instant,
             override val errors: List<String> = emptyList(),
-            override val warnings: List<String> = emptyList()
+            override val warnings: List<String> = emptyList(),
         ) : Invalid()
 
         /**
@@ -94,7 +114,7 @@ sealed class VerificationResult {
             override val credential: VerifiableCredential,
             val validFrom: Instant,
             override val errors: List<String> = emptyList(),
-            override val warnings: List<String> = emptyList()
+            override val warnings: List<String> = emptyList(),
         ) : Invalid()
 
         /**
@@ -105,7 +125,7 @@ sealed class VerificationResult {
             val revokedAt: Instant?,
             override val errors: List<String> = emptyList(),
             override val warnings: List<String> = emptyList(),
-            val revocationReason: String? = null
+            val revocationReason: String? = null,
         ) : Invalid()
 
         /**
@@ -117,7 +137,7 @@ sealed class VerificationResult {
             val suspendedAt: Instant? = null,
             val reason: String? = null,
             override val errors: List<String> = emptyList(),
-            override val warnings: List<String> = emptyList()
+            override val warnings: List<String> = emptyList(),
         ) : Invalid()
 
         /**
@@ -128,7 +148,7 @@ sealed class VerificationResult {
             val issuerIri: Iri,
             val reason: String,
             override val errors: List<String> = emptyList(),
-            override val warnings: List<String> = emptyList()
+            override val warnings: List<String> = emptyList(),
         ) : Invalid()
 
         /**
@@ -138,16 +158,16 @@ sealed class VerificationResult {
             override val credential: VerifiableCredential,
             val issuerDid: Did,
             override val errors: List<String> = emptyList(),
-            override val warnings: List<String> = emptyList()
+            override val warnings: List<String> = emptyList(),
         ) : Invalid() {
             constructor(
                 credential: VerifiableCredential,
-                issuerDid: Did
+                issuerDid: Did,
             ) : this(
                 credential = credential,
                 issuerDid = issuerDid,
                 errors = listOf("Issuer ${issuerDid.value} is not trusted according to trust policy"),
-                warnings = emptyList()
+                warnings = emptyList(),
             )
         }
 
@@ -158,7 +178,7 @@ sealed class VerificationResult {
             override val credential: VerifiableCredential,
             val format: ProofSuiteId,
             override val errors: List<String> = emptyList(),
-            override val warnings: List<String> = emptyList()
+            override val warnings: List<String> = emptyList(),
         ) : Invalid()
 
         /**
@@ -168,18 +188,19 @@ sealed class VerificationResult {
             override val credential: VerifiableCredential,
             val reason: String? = null,
             override val errors: List<String> = emptyList(),
-            override val warnings: List<String> = emptyList()
+            override val warnings: List<String> = emptyList(),
         ) : Invalid() {
             constructor(
                 credential: VerifiableCredential,
-                reason: String? = null
+                reason: String? = null,
             ) : this(
                 credential = credential,
                 reason = reason,
-                errors = listOf(
-                    reason ?: "Credential service is not available. Configure it in TrustWeave.build { ... }"
-                ),
-                warnings = emptyList()
+                errors =
+                    listOf(
+                        reason ?: "Credential service is not available. Configure it in TrustWeave.build { ... }",
+                    ),
+                warnings = emptyList(),
             )
         }
 
@@ -193,7 +214,7 @@ sealed class VerificationResult {
             val reason: String,
             override val errors: List<String> = emptyList(),
             override val warnings: List<String> = emptyList(),
-            val cause: Throwable? = null
+            val cause: Throwable? = null,
         ) : Invalid()
 
         /**
@@ -204,7 +225,7 @@ sealed class VerificationResult {
             val schemaId: String?,
             val validationErrors: List<String>,
             override val errors: List<String> = emptyList(),
-            override val warnings: List<String> = emptyList()
+            override val warnings: List<String> = emptyList(),
         ) : Invalid()
 
         /**
@@ -214,7 +235,7 @@ sealed class VerificationResult {
             override val credential: VerifiableCredential,
             val failures: List<Invalid>,
             override val errors: List<String> = emptyList(),
-            override val warnings: List<String> = emptyList()
+            override val warnings: List<String> = emptyList(),
         ) : Invalid() {
             init {
                 require(failures.isNotEmpty()) { "MultipleFailures requires at least one failure" }
@@ -235,38 +256,38 @@ sealed class VerificationResult {
      * Get all errors (flattened for nested failures).
      */
     val allErrors: List<String>
-        get() = when (this) {
-            is Valid -> emptyList()
-            is Invalid.InvalidProof -> errors
-            is Invalid.Expired -> errors
-            is Invalid.NotYetValid -> errors
-            is Invalid.Revoked -> errors
-            is Invalid.Suspended -> errors
-            is Invalid.RevocationCheckFailed -> errors
-            is Invalid.InvalidIssuer -> errors
-            is Invalid.UntrustedIssuer -> errors
-            is Invalid.UnsupportedFormat -> errors
-            is Invalid.AdapterNotReady -> errors
-            is Invalid.SchemaValidationFailed -> errors + validationErrors
-            is Invalid.MultipleFailures -> failures.flatMap { it.allErrors } + errors
-        }
+        get() =
+            when (this) {
+                is Valid -> emptyList()
+                is Invalid.InvalidProof -> errors
+                is Invalid.Expired -> errors
+                is Invalid.NotYetValid -> errors
+                is Invalid.Revoked -> errors
+                is Invalid.Suspended -> errors
+                is Invalid.RevocationCheckFailed -> errors
+                is Invalid.InvalidIssuer -> errors
+                is Invalid.UntrustedIssuer -> errors
+                is Invalid.UnsupportedFormat -> errors
+                is Invalid.AdapterNotReady -> errors
+                is Invalid.SchemaValidationFailed -> errors + validationErrors
+                is Invalid.MultipleFailures -> failures.flatMap { it.allErrors } + errors
+            }
 
     /**
      * Get all warnings.
      */
     val allWarnings: List<String>
-        get() = when (this) {
-            is Valid -> warnings
-            is Invalid -> warnings
-        }
-
+        get() =
+            when (this) {
+                is Valid -> warnings
+                is Invalid -> warnings
+            }
 }
 
 /**
  * Extension function for fluent result handling.
  */
-inline fun <T> VerificationResult.ifValid(block: (VerificationResult.Valid) -> T): T? =
-    (this as? VerificationResult.Valid)?.let(block)
+inline fun <T> VerificationResult.ifValid(block: (VerificationResult.Valid) -> T): T? = (this as? VerificationResult.Valid)?.let(block)
 
 inline fun <T> VerificationResult.ifInvalid(block: (VerificationResult.Invalid) -> T): T? =
     (this as? VerificationResult.Invalid)?.let(block)
@@ -277,42 +298,40 @@ inline fun <T> VerificationResult.ifInvalid(block: (VerificationResult.Invalid) 
  * Note: This is a simplified version. For more complex transformations,
  * use fold() or ifValid().
  */
-inline fun VerificationResult.mapCredential(transform: (VerifiableCredential) -> VerifiableCredential): VerificationResult {
-    return when (this) {
+inline fun VerificationResult.mapCredential(transform: (VerifiableCredential) -> VerifiableCredential): VerificationResult =
+    when (this) {
         is VerificationResult.Valid -> copy(credential = transform(credential))
         is VerificationResult.Invalid -> this
     }
-}
 
 /**
  * Fold (pattern matching as expression).
  */
 inline fun <R> VerificationResult.fold(
     onInvalid: (VerificationResult.Invalid) -> R,
-    onValid: (VerificationResult.Valid) -> R
-): R {
-    return when (this) {
+    onValid: (VerificationResult.Valid) -> R,
+): R =
+    when (this) {
         is VerificationResult.Valid -> onValid(this)
         is VerificationResult.Invalid -> onInvalid(this)
     }
-}
 
 /**
  * Recover from specific invalid results.
  */
 inline fun VerificationResult.recover(
     predicate: (VerificationResult.Invalid) -> Boolean,
-    transform: (VerificationResult.Invalid) -> VerificationResult.Valid
-): VerificationResult {
-    return when (this) {
+    transform: (VerificationResult.Invalid) -> VerificationResult.Valid,
+): VerificationResult =
+    when (this) {
         is VerificationResult.Valid -> this
-        is VerificationResult.Invalid -> if (predicate(this)) {
-            transform(this)
-        } else {
-            this
-        }
+        is VerificationResult.Invalid ->
+            if (predicate(this)) {
+                transform(this)
+            } else {
+                this
+            }
     }
-}
 
 /**
  * Check if result is expired.
@@ -352,6 +371,5 @@ data class CredentialStatusInfo(
     val revoked: Boolean = false,
     val expired: Boolean = false,
     val notYetValid: Boolean = false,
-    val statusDetails: Map<String, JsonElement> = emptyMap()
+    val statusDetails: Map<String, JsonElement> = emptyMap(),
 )
-

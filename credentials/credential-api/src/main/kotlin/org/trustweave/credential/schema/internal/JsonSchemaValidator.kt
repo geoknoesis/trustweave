@@ -19,6 +19,7 @@ import kotlinx.serialization.json.put
 import org.trustweave.credential.model.Claims
 import org.trustweave.credential.model.SchemaFormat
 import org.trustweave.credential.model.vc.VerifiableCredential
+import org.trustweave.credential.model.vc.W3cJsonCodec
 import org.trustweave.credential.schema.SchemaValidationError
 import org.trustweave.credential.schema.SchemaValidationResult
 import org.trustweave.credential.schema.SchemaValidator
@@ -51,8 +52,7 @@ internal class JsonSchemaValidator : SchemaValidator {
 
         private val patternCache =
             object : LinkedHashMap<String, Regex>(16, 0.75f, true) {
-                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Regex>?): Boolean =
-                    size > MAX_PATTERN_CACHE_ENTRIES
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Regex>?): Boolean = size > MAX_PATTERN_CACHE_ENTRIES
             }
 
         private fun compilePattern(pattern: String): Regex {
@@ -84,11 +84,41 @@ internal class JsonSchemaValidator : SchemaValidator {
             )
         }
 
-        // Delegate subject claims validation to validateClaims
-        val claimsResult = validateClaims(credential.credentialSubject.claims, schema)
-        errors.addAll(claimsResult.errors)
+        // If schema is a W3C JsonSchemaCredential wrapper, extract its credentialSubject.jsonSchema
+        val effectiveSchema = extractJsonSchemaFromCredential(schema)
+
+        // Full-VC validation per W3C VC JSON Schema (type = "JsonSchema") when the schema declares
+        // top-level VC properties (e.g. credentialSubject / issuer / @context)
+        val schemaProps = effectiveSchema["properties"] as? JsonObject
+        val targetsFullVc =
+            schemaProps != null &&
+                (schemaProps.containsKey("credentialSubject") || schemaProps.containsKey("issuer") || schemaProps.containsKey("@context"))
+
+        if (targetsFullVc) {
+            val fullVcJson = W3cJsonCodec.toW3cJson(credential, includeProof = false)
+            errors.addAll(validateValue(fullVcJson, effectiveSchema, "/", depth = 0, rootSchema = effectiveSchema))
+        } else {
+            // Backward-compatible subject-claims-only validation
+            val claimsResult = validateClaims(credential.credentialSubject.claims, effectiveSchema)
+            errors.addAll(claimsResult.errors)
+        }
 
         return SchemaValidationResult(valid = errors.isEmpty(), errors = errors, warnings = emptyList())
+    }
+
+    /**
+     * Extracts the inner JSON Schema object when [schema] is a W3C `JsonSchemaCredential`
+     * (`credentialSubject.jsonSchema`).
+     */
+    internal fun extractJsonSchemaFromCredential(schema: JsonObject): JsonObject {
+        val types =
+            (schema["type"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+        if ("JsonSchemaCredential" in types) {
+            val subj = schema["credentialSubject"] as? JsonObject
+            val inner = subj?.get("jsonSchema") as? JsonObject
+            if (inner != null) return inner
+        }
+        return schema
     }
 
     override suspend fun validateClaims(
@@ -96,24 +126,65 @@ internal class JsonSchemaValidator : SchemaValidator {
         schema: JsonObject,
     ): SchemaValidationResult {
         val claimsObject = buildJsonObject { claims.forEach { (k, v) -> put(k, v) } }
-        val errors = validateObject(claimsObject, schema, "/")
+        val errors = validateValue(claimsObject, schema, "/", depth = 0, rootSchema = schema)
         return SchemaValidationResult(valid = errors.isEmpty(), errors = errors, warnings = emptyList())
     }
 
     // -------------------------------------------------------------------------
-    // Core recursive validation
+    // Core recursive validation (JSON Schema Draft 2020-12)
     // -------------------------------------------------------------------------
+
+    private fun resolveRef(
+        ref: String,
+        rootSchema: JsonObject,
+    ): JsonObject? {
+        if (!ref.startsWith("#/")) return null
+        val segments = ref.removePrefix("#/").split("/")
+        var current: JsonElement = rootSchema
+        for (rawSeg in segments) {
+            val seg = rawSeg.replace("~1", "/").replace("~0", "~")
+            current = (current as? JsonObject)?.get(seg) ?: return null
+        }
+        return current as? JsonObject
+    }
 
     private fun validateValue(
         value: JsonElement,
         schema: JsonObject,
         path: String,
         depth: Int = 0,
+        rootSchema: JsonObject = schema,
     ): List<SchemaValidationError> {
         if (depth > MAX_DEPTH) {
             return listOf(err(path, "Maximum validation recursion depth ($MAX_DEPTH) exceeded", "max_depth_exceeded"))
         }
         val errors = mutableListOf<SchemaValidationError>()
+
+        // $ref resolution (JSON Schema Draft 2020-12 $defs / definitions / internal JSON Pointer)
+        val refStr = schema["\$ref"]?.jsonPrimitive?.contentOrNull
+        if (refStr != null) {
+            val target = resolveRef(refStr, rootSchema)
+            if (target == null) {
+                errors.add(err(path, "Unresolvable schema \$ref: '$refStr'", "unresolved_ref"))
+            } else {
+                errors.addAll(validateValue(value, target, path, depth + 1, rootSchema))
+            }
+        }
+
+        // if / then / else (Draft 2020-12)
+        val ifSchema = schema["if"] as? JsonObject
+        if (ifSchema != null) {
+            val ifErrors = validateValue(value, ifSchema, path, depth + 1, rootSchema)
+            if (ifErrors.isEmpty()) {
+                (schema["then"] as? JsonObject)?.let { thenSchema ->
+                    errors.addAll(validateValue(value, thenSchema, path, depth + 1, rootSchema))
+                }
+            } else {
+                (schema["else"] as? JsonObject)?.let { elseSchema ->
+                    errors.addAll(validateValue(value, elseSchema, path, depth + 1, rootSchema))
+                }
+            }
+        }
 
         // const
         val const = schema["const"]
@@ -142,8 +213,8 @@ internal class JsonSchemaValidator : SchemaValidator {
 
         // Type-specific validation
         when (value) {
-            is JsonObject -> errors.addAll(validateObject(value, schema, path, depth))
-            is JsonArray -> errors.addAll(validateArray(value, schema, path, depth))
+            is JsonObject -> errors.addAll(validateObject(value, schema, path, depth, rootSchema))
+            is JsonArray -> errors.addAll(validateArray(value, schema, path, depth, rootSchema))
             is JsonPrimitive -> errors.addAll(validatePrimitive(value, schema, path))
         }
 
@@ -155,12 +226,14 @@ internal class JsonSchemaValidator : SchemaValidator {
         schema: JsonObject,
         path: String,
         depth: Int = 0,
+        rootSchema: JsonObject = schema,
     ): List<SchemaValidationError> {
         if (depth > MAX_DEPTH) {
             return listOf(err(path, "Maximum validation recursion depth ($MAX_DEPTH) exceeded", "max_depth_exceeded"))
         }
         val errors = mutableListOf<SchemaValidationError>()
         val properties = schema["properties"]?.jsonObject
+        val patternProperties = schema["patternProperties"]?.jsonObject
         val required = schema["required"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
         val additionalProperties = schema["additionalProperties"]
 
@@ -171,19 +244,31 @@ internal class JsonSchemaValidator : SchemaValidator {
             }
         }
 
-        // Validate each property against its schema, and refuse the ones no schema matched.
-        //
-        // The additionalProperties check deliberately sits outside any "properties != null" guard:
-        // JSON Schema applies it to every property "properties" did not match, so a schema that
-        // declares additionalProperties:false and nothing else forbids *all* properties. Nesting
-        // this inside the properties loop used to mean such a schema constrained nothing at all.
         val forbidsAdditional = additionalProperties is JsonPrimitive && additionalProperties.booleanOrNull == false
+        val additionalPropSchema = additionalProperties as? JsonObject
         for ((key, value) in obj.entries) {
+            var matched = false
             val propSchema = properties?.get(key)?.jsonObject
             if (propSchema != null) {
-                errors.addAll(validateValue(value, propSchema, "$path/$key", depth + 1))
-            } else if (forbidsAdditional) {
-                errors.add(err("$path/$key", "Additional property '$key' is not allowed", "additional_properties"))
+                matched = true
+                errors.addAll(validateValue(value, propSchema, "$path/$key", depth + 1, rootSchema))
+            }
+            if (patternProperties != null) {
+                for ((pattern, pSchemaEl) in patternProperties.entries) {
+                    if (pattern.length <= MAX_PATTERN_LENGTH && compilePattern(pattern).containsMatchIn(key)) {
+                        matched = true
+                        (pSchemaEl as? JsonObject)?.let { pSchema ->
+                            errors.addAll(validateValue(value, pSchema, "$path/$key", depth + 1, rootSchema))
+                        }
+                    }
+                }
+            }
+            if (!matched) {
+                if (forbidsAdditional) {
+                    errors.add(err("$path/$key", "Additional property '$key' is not allowed", "additional_properties"))
+                } else if (additionalPropSchema != null) {
+                    errors.addAll(validateValue(value, additionalPropSchema, "$path/$key", depth + 1, rootSchema))
+                }
             }
         }
 
@@ -203,6 +288,7 @@ internal class JsonSchemaValidator : SchemaValidator {
         schema: JsonObject,
         path: String,
         depth: Int = 0,
+        rootSchema: JsonObject = schema,
     ): List<SchemaValidationError> {
         if (depth > MAX_DEPTH) {
             return listOf(err(path, "Maximum validation recursion depth ($MAX_DEPTH) exceeded", "max_depth_exceeded"))
@@ -219,7 +305,7 @@ internal class JsonSchemaValidator : SchemaValidator {
         val itemsSchema = schema["items"]?.jsonObject
         if (itemsSchema != null) {
             arr.forEachIndexed { index, item ->
-                errors.addAll(validateValue(item, itemsSchema, "$path/$index", depth + 1))
+                errors.addAll(validateValue(item, itemsSchema, "$path/$index", depth + 1, rootSchema))
             }
         }
 

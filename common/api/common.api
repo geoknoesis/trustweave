@@ -755,8 +755,59 @@ public final class org/trustweave/core/util/ExpiringStore$Companion {
 
 public final class org/trustweave/core/util/JsonCanonicalization {
 	public static final field INSTANCE Lorg/trustweave/core/util/JsonCanonicalization;
+	public static final fun canonicalize (Ljava/lang/String;)Ljava/lang/String;
 	public static final fun canonicalize (Lkotlinx/serialization/json/JsonElement;)Ljava/lang/String;
+	public static final fun canonicalizeBytes (Lkotlinx/serialization/json/JsonElement;)[B
 	public static final fun canonicalizeToBytes (Lkotlinx/serialization/json/JsonElement;)[B
+}
+
+public final class org/trustweave/core/util/MultikeyCodec {
+	public static final field INSTANCE Lorg/trustweave/core/util/MultikeyCodec;
+	public final fun computeDigestMultibase ([BLjava/lang/String;C)Ljava/lang/String;
+	public static synthetic fun computeDigestMultibase$default (Lorg/trustweave/core/util/MultikeyCodec;[BLjava/lang/String;CILjava/lang/Object;)Ljava/lang/String;
+	public final fun computeDigestSri ([BLjava/lang/String;)Ljava/lang/String;
+	public static synthetic fun computeDigestSri$default (Lorg/trustweave/core/util/MultikeyCodec;[BLjava/lang/String;ILjava/lang/Object;)Ljava/lang/String;
+	public final fun decodeMultibase (Ljava/lang/String;)[B
+	public final fun decodePublicKey (Ljava/lang/String;)Lorg/trustweave/core/util/MultikeyCodec$DecodedMultikey;
+	public final fun encodeMultibase ([BC)Ljava/lang/String;
+	public static synthetic fun encodeMultibase$default (Lorg/trustweave/core/util/MultikeyCodec;[BCILjava/lang/Object;)Ljava/lang/String;
+	public final fun encodePublicKey (Lorg/trustweave/core/util/MultikeyCodec$KeyType;[BC)Ljava/lang/String;
+	public static synthetic fun encodePublicKey$default (Lorg/trustweave/core/util/MultikeyCodec;Lorg/trustweave/core/util/MultikeyCodec$KeyType;[BCILjava/lang/Object;)Ljava/lang/String;
+	public final fun verifyDigestMultibase ([BLjava/lang/String;)Z
+	public final fun verifyDigestSri ([BLjava/lang/String;)Z
+}
+
+public final class org/trustweave/core/util/MultikeyCodec$DecodedMultikey {
+	public fun <init> (Lorg/trustweave/core/util/MultikeyCodec$KeyType;[B)V
+	public final fun component1 ()Lorg/trustweave/core/util/MultikeyCodec$KeyType;
+	public final fun component2 ()[B
+	public final fun copy (Lorg/trustweave/core/util/MultikeyCodec$KeyType;[B)Lorg/trustweave/core/util/MultikeyCodec$DecodedMultikey;
+	public static synthetic fun copy$default (Lorg/trustweave/core/util/MultikeyCodec$DecodedMultikey;Lorg/trustweave/core/util/MultikeyCodec$KeyType;[BILjava/lang/Object;)Lorg/trustweave/core/util/MultikeyCodec$DecodedMultikey;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getKeyType ()Lorg/trustweave/core/util/MultikeyCodec$KeyType;
+	public final fun getRawPublicKey ()[B
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class org/trustweave/core/util/MultikeyCodec$KeyType : java/lang/Enum {
+	public static final field BLS12_381_G2 Lorg/trustweave/core/util/MultikeyCodec$KeyType;
+	public static final field ED25519 Lorg/trustweave/core/util/MultikeyCodec$KeyType;
+	public static final field ML_DSA_44 Lorg/trustweave/core/util/MultikeyCodec$KeyType;
+	public static final field ML_DSA_65 Lorg/trustweave/core/util/MultikeyCodec$KeyType;
+	public static final field ML_DSA_87 Lorg/trustweave/core/util/MultikeyCodec$KeyType;
+	public static final field P256 Lorg/trustweave/core/util/MultikeyCodec$KeyType;
+	public static final field P384 Lorg/trustweave/core/util/MultikeyCodec$KeyType;
+	public static final field P521 Lorg/trustweave/core/util/MultikeyCodec$KeyType;
+	public static final field SECP256K1 Lorg/trustweave/core/util/MultikeyCodec$KeyType;
+	public static final field X25519 Lorg/trustweave/core/util/MultikeyCodec$KeyType;
+	public final fun getAlgorithmName ()Ljava/lang/String;
+	public final fun getCodecCode ()I
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getExpectedRawLength ()I
+	public final fun getVarintPrefix ()[B
+	public static fun valueOf (Ljava/lang/String;)Lorg/trustweave/core/util/MultikeyCodec$KeyType;
+	public static fun values ()[Lorg/trustweave/core/util/MultikeyCodec$KeyType;
 }
 
 public final class org/trustweave/core/util/ResultExtensionsKt {

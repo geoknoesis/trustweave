@@ -146,6 +146,7 @@ class BitstringStatusListManager(
         remoteStatusLists: RemoteStatusListResolver?,
         signedStatusListCacheTtl: kotlin.time.Duration,
     ) : this(dataSource, kms, issuerDid, bitsPerEntry, proofEngine, issuerKeyId, baseUrl, remoteStatusLists, signedStatusListCacheTtl, null)
+
     /** Binary-compatible constructor from before [signedStatusListCacheTtl] existed. */
     constructor(
         dataSource: DataSource,
@@ -476,14 +477,28 @@ class BitstringStatusListManager(
             // index or an unknown status list must surface as an error, never as "valid".
             val statusListId = credentialStatus.statusListCredential ?: credentialStatus.id
             if (remoteStatusLists != null && isRemoteCandidate(statusListId)) {
-                val statusSize = credentialStatus.formatData["statusSize"]
-                if (statusSize != null && (statusSize as? kotlinx.serialization.json.JsonPrimitive)?.content != "1") {
+                val declaredSize =
+                    credentialStatus.statusSize
+                        ?: (credentialStatus.formatData["statusSize"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull()
+                if (declaredSize != null && declaredSize !in 1..8) {
                     throw TrustWeaveException.InvalidState(
                         code = "STATUS_SIZE_UNSUPPORTED",
-                        message = "Remote status entries with statusSize $statusSize are not supported; failing closed",
+                        message = "Remote status entries with statusSize $declaredSize are not supported (expected 1..8); failing closed",
                         context = mapOf("statusListId" to statusListId.toString()),
                     )
                 }
+                val entryMessages =
+                    credentialStatus.statusMessage
+                        ?.mapNotNull { sm ->
+                            val code =
+                                if (sm.status.startsWith("0x", ignoreCase = true)) {
+                                    sm.status.substring(2).toIntOrNull(16)
+                                } else {
+                                    sm.status.toIntOrNull()
+                                }
+                            code?.let { it to sm.message }
+                        }?.toMap()
+                        .orEmpty()
                 val remoteIndex =
                     credentialStatus.statusListIndex?.toIntOrNull()
                         ?: throw TrustWeaveException.InvalidState(
@@ -496,6 +511,8 @@ class BitstringStatusListManager(
                     remoteIndex,
                     expectedIssuer = credential.issuer.id.value,
                     entryPurpose = credentialStatus.statusPurpose,
+                    entryStatusSize = declaredSize,
+                    entryStatusMessages = entryMessages,
                 )
             }
             val index =
@@ -1132,11 +1149,18 @@ class BitstringStatusListManager(
 
             val purpose = parsePurpose(row.purpose)
 
+            val ttlMs =
+                if (signedStatusListCacheTtl.isPositive()) {
+                    signedStatusListCacheTtl.inWholeMilliseconds
+                } else {
+                    DEFAULT_SIGNED_CACHE_TTL.inWholeMilliseconds
+                }
             val subjectClaims =
                 buildJsonObject {
                     put("type", "BitstringStatusList")
                     put("statusPurpose", purpose.stringValue)
                     put("encodedList", row.encodedList)
+                    put("ttl", ttlMs)
                 }
 
             // SECURITY: the credentialSubject.id MUST be an ABSOLUTE IRI. JSON-LD RDFC-1.0
@@ -1151,11 +1175,14 @@ class BitstringStatusListManager(
                 baseUrl?.let { "${it.trimEnd('/')}/$statusListId" }
                     ?: "urn:uuid:$statusListId"
 
+            val nowInstant = Clock.System.now()
             val request =
                 IssuanceRequest(
                     format = engine.format,
                     issuer = Issuer.from(row.issuerDid),
                     issuerKeyId = signingKeyId,
+                    validFrom = nowInstant,
+                    validUntil = nowInstant + kotlin.time.Duration.parse("${ttlMs}ms"),
                     credentialSubject =
                         CredentialSubject.fromIri(
                             Iri(subjectId),
@@ -1766,6 +1793,8 @@ class BitstringStatusListManager(
         index: Int,
         expectedIssuer: String?,
         entryPurpose: StatusPurpose?,
+        entryStatusSize: Int? = null,
+        entryStatusMessages: Map<Int, String> = emptyMap(),
     ): RevocationStatus {
         val resolver = remoteStatusLists ?: throw statusListUnavailable(statusListId)
         val list = resolver.resolve(statusListId.toString(), expectedIssuer)
@@ -1778,17 +1807,35 @@ class BitstringStatusListManager(
                 context = mapOf("statusListId" to statusListId.toString()),
             )
         }
-        if (index < 0 || index >= list.sizeBits) {
-            throw TrustWeaveException.InvalidOperation(
-                code = "RANGE_ERROR",
-                message = "Status list index $index is out of range [0, ${list.sizeBits - 1}] for status list $statusListId",
-                context = mapOf("statusListId" to statusListId.toString(), "index" to index, "capacity" to list.sizeBits),
+        if (entryStatusSize != null && entryStatusSize != list.statusSize) {
+            throw TrustWeaveException.InvalidState(
+                code = "STATUS_SIZE_MISMATCH",
+                message = "Credential status entry statusSize $entryStatusSize does not match list statusSize ${list.statusSize}",
+                context = mapOf("statusListId" to statusListId.toString()),
             )
         }
-        val set = list.isSet(index)
+        if (index < 0 || index >= list.entryCount) {
+            throw TrustWeaveException.InvalidOperation(
+                code = "RANGE_ERROR",
+                message = "Status list index $index is out of range [0, ${list.entryCount - 1}] for status list $statusListId",
+                context = mapOf("statusListId" to statusListId.toString(), "index" to index, "capacity" to list.entryCount),
+            )
+        }
+        val statusValue = list.readStatusValue(index)
+        val set = statusValue != 0
+        val message = list.resolveMessage(index, entryStatusMessages)
         return RevocationStatus(
             revoked = list.purpose == StatusPurpose.REVOCATION && set,
             suspended = list.purpose == StatusPurpose.SUSPENSION && set,
+            reason =
+                message
+                    ?: if (list.purpose == StatusPurpose.MESSAGE ||
+                        list.purpose == StatusPurpose.REFRESH
+                    ) {
+                        "0x${statusValue.toString(16)}"
+                    } else {
+                        null
+                    },
             statusListId = statusListId,
             index = index,
         )

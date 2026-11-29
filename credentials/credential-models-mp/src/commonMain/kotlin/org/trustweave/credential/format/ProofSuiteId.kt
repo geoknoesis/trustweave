@@ -17,20 +17,31 @@ import kotlinx.serialization.Serializable
  * ```
  */
 @Serializable
-enum class ProofSuiteId(val value: String) {
-    /** W3C Verifiable Credential with Linked Data Proofs (VC-LD). */
+enum class ProofSuiteId(
+    val value: String,
+) {
+    /** W3C Verifiable Credential with Linked Data Proofs (VC-LD, legacy Ed25519Signature2020/JWS2020). */
     VC_LD("vc-ld"),
-    
-    /** W3C Verifiable Credential as JWT (VC-JWT). */
+
+    /** W3C Verifiable Credential Data Integrity v1.0/v1.1 (eddsa-rdfc-2022, eddsa-jcs-2022, ecdsa-rdfc-2019, ecdsa-jcs-2019, ecdsa-sd-2023, mldsa-*). */
+    DATA_INTEGRITY("data-integrity"),
+
+    /** W3C Securing Verifiable Credentials using JOSE (`application/vc+jwt`, `application/vp+jwt`). */
     VC_JWT("vc-jwt"),
-    
-    /** IETF SD-JWT-VC (Selective Disclosure JWT Verifiable Credential). */
+
+    /** W3C Securing Verifiable Credentials using COSE (`application/vc+cose`, `application/vp+cose`). */
+    VC_COSE("vc+cose"),
+
+    /** W3C VC-JOSE-COSE SD-JWT profile (`application/vc+sd-jwt`, VCDM 2.0 top-level payload). */
+    VC_SD_JWT("vc+sd-jwt"),
+
+    /** IETF SD-JWT-VC (`application/dc+sd-jwt`, flat claims + `vct` metadata). */
     SD_JWT_VC("sd-jwt-vc"),
 
     /** ISO 18013-5 mDL / mDoc (CBOR/COSE). OID4VCI/OID4VP format identifier: mso_mdoc */
     MDOC("mso_mdoc"),
 
-    /** W3C Data Integrity BBS Cryptosuite 2023 (selective disclosure + ZK proofs). */
+    /** W3C Data Integrity BBS Cryptosuite 2023 (selective disclosure + unlinkable ZK proofs). */
     BBS_2023("bbs-2023"),
 
     /**
@@ -42,19 +53,21 @@ enum class ProofSuiteId(val value: String) {
      * signature-time-stamp). See `signatures:jades` for the implementation and
      * `docs/architecture/eidas-qes-design.md` for the design rationale.
      */
-    JADES("jades");
+    JADES("jades"),
+    ;
 
     override fun toString(): String = value
-    
+
     companion object {
         /**
-         * Parse a string to a ProofSuiteId enum value.
-         * 
+         * Parse a string to a ProofSuiteId enum value (matches enum name or wire value).
+         *
          * @throws IllegalArgumentException if the string doesn't match any known proof suite
          */
-        fun fromString(value: String): ProofSuiteId {
-            return entries.firstOrNull { it.name == value }
+        fun fromString(value: String): ProofSuiteId =
+            entries.firstOrNull {
+                it.name.equals(value, ignoreCase = true) || it.value.equals(value, ignoreCase = true)
+            }
                 ?: throw IllegalArgumentException("Unknown proof suite ID: $value")
-        }
     }
 }

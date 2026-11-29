@@ -50,8 +50,9 @@ internal object CredentialValidation {
                 errors =
                     listOf(
                         "Credential context must include at least one of: " +
-                            "'${CredentialConstants.VcContexts.VC_1_1}' (VC 1.1) or " +
-                            "'${CredentialConstants.VcContexts.VC_2_0}' (VC 2.0). " +
+                            "'${CredentialConstants.VcContexts.VC_1_1}' (VC 1.1), " +
+                            "'${CredentialConstants.VcContexts.VC_2_0}' (VC 2.0), or " +
+                            "'${CredentialConstants.VcContexts.VC_2_1}' (VC 2.1). " +
                             "Found: ${credential.context}",
                     ),
             )
@@ -206,59 +207,61 @@ internal object CredentialValidation {
         options: VerificationOptions,
         schemaRegistry: SchemaRegistry?,
     ): VerificationResult.Invalid.SchemaValidationFailed? {
-        // Copy nullable property to a local — cross-module smart cast on a public
-        // property declared in :credentials:credential-models-mp is not possible.
-        val credentialSchema = credential.credentialSchema
-        if (options.validateSchema && schemaRegistry != null && credentialSchema != null) {
-            val schemaId = options.schemaId ?: credentialSchema.id
-
-            // Validate schema ID length
-            try {
-                InputValidation.validateSchemaId(schemaId.value)
-            } catch (e: IllegalArgumentException) {
-                return VerificationResult.Invalid.SchemaValidationFailed(
-                    credential = credential,
-                    schemaId = schemaId.value,
-                    validationErrors = listOf("Invalid schema ID: ${e.message}"),
-                    errors = listOf("Schema ID validation failed: ${e.message}"),
-                )
+        val schemasToValidate =
+            if (options.schemaId != null) {
+                listOf(options.schemaId!!)
+            } else {
+                credential.allSchemas.map { it.id }
             }
-
-            try {
-                val schemaResult = schemaRegistry.validate(credential, schemaId)
-                if (!schemaResult.valid) {
-                    val validationErrors = schemaResult.errors.map { "${it.path}: ${it.message}" }
+        if (options.validateSchema && schemaRegistry != null && schemasToValidate.isNotEmpty()) {
+            for (schemaId in schemasToValidate) {
+                // Validate schema ID length
+                try {
+                    InputValidation.validateSchemaId(schemaId.value)
+                } catch (e: IllegalArgumentException) {
                     return VerificationResult.Invalid.SchemaValidationFailed(
                         credential = credential,
                         schemaId = schemaId.value,
-                        validationErrors = validationErrors,
-                        errors = validationErrors,
+                        validationErrors = listOf("Invalid schema ID: ${e.message}"),
+                        errors = listOf("Schema ID validation failed: ${e.message}"),
                     )
                 }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: IllegalArgumentException) {
-                // Re-throw input validation errors as-is
-                return VerificationResult.Invalid.SchemaValidationFailed(
-                    credential = credential,
-                    schemaId = schemaId.value,
-                    validationErrors = listOf("Schema validation input error: ${e.message}"),
-                    errors = listOf("Schema validation failed: ${e.message}"),
-                )
-            } catch (e: IllegalStateException) {
-                return VerificationResult.Invalid.SchemaValidationFailed(
-                    credential = credential,
-                    schemaId = schemaId.value,
-                    validationErrors = listOf("Schema registry error: ${e.message}"),
-                    errors = listOf("Schema validation failed: ${e.message}"),
-                )
-            } catch (e: Exception) {
-                return VerificationResult.Invalid.SchemaValidationFailed(
-                    credential = credential,
-                    schemaId = schemaId.value,
-                    validationErrors = listOf("Schema validation error: ${e.message ?: e.javaClass.simpleName}"),
-                    errors = listOf("Schema validation failed: ${e.message ?: e.javaClass.simpleName}"),
-                )
+
+                try {
+                    val schemaResult = schemaRegistry.validate(credential, schemaId)
+                    if (!schemaResult.valid) {
+                        val validationErrors = schemaResult.errors.map { "${it.path}: ${it.message}" }
+                        return VerificationResult.Invalid.SchemaValidationFailed(
+                            credential = credential,
+                            schemaId = schemaId.value,
+                            validationErrors = validationErrors,
+                            errors = validationErrors,
+                        )
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: IllegalArgumentException) {
+                    return VerificationResult.Invalid.SchemaValidationFailed(
+                        credential = credential,
+                        schemaId = schemaId.value,
+                        validationErrors = listOf("Schema validation input error: ${e.message}"),
+                        errors = listOf("Schema validation failed: ${e.message}"),
+                    )
+                } catch (e: IllegalStateException) {
+                    return VerificationResult.Invalid.SchemaValidationFailed(
+                        credential = credential,
+                        schemaId = schemaId.value,
+                        validationErrors = listOf("Schema registry error: ${e.message}"),
+                        errors = listOf("Schema validation failed: ${e.message}"),
+                    )
+                } catch (e: Exception) {
+                    return VerificationResult.Invalid.SchemaValidationFailed(
+                        credential = credential,
+                        schemaId = schemaId.value,
+                        validationErrors = listOf("Schema validation error: ${e.message ?: e.javaClass.simpleName}"),
+                        errors = listOf("Schema validation failed: ${e.message ?: e.javaClass.simpleName}"),
+                    )
+                }
             }
         }
         return null

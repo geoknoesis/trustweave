@@ -330,7 +330,7 @@ class ProfessionalIdentityExampleTest {
                 )
 
             assertNotNull(presentation)
-            assertEquals(professionalDid.value, presentation.holder.value)
+            assertEquals(professionalDid.value, presentation.holder?.value)
             assertEquals(2, presentation.verifiableCredential.size)
             assertEquals("job-application-12345", presentation.challenge)
         }
@@ -385,7 +385,7 @@ class ProfessionalIdentityExampleTest {
                 )
 
             assertNotNull(presentation)
-            assertEquals(professionalDid.value, presentation.holder.value)
+            assertEquals(professionalDid.value, presentation.holder?.value)
             assertEquals(2, presentation.verifiableCredential.size)
         }
 

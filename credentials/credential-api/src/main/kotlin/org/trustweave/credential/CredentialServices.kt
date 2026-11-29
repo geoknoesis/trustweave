@@ -3,43 +3,28 @@ package org.trustweave.credential
 import org.trustweave.credential.format.ProofSuiteId
 import org.trustweave.credential.internal.DefaultCredentialService
 import org.trustweave.credential.internal.createBuiltInEngines
+import org.trustweave.credential.model.vc.SdJwtProfile
+import org.trustweave.credential.proof.internal.engines.DataIntegrityProofEngine
 import org.trustweave.credential.proof.internal.engines.SdJwtProofEngine
+import org.trustweave.credential.proof.internal.engines.VcCoseProofEngine
+import org.trustweave.credential.proof.internal.engines.VcJoseProofEngine
 import org.trustweave.credential.proof.internal.engines.VcLdProofEngine
 import org.trustweave.credential.revocation.CredentialRevocationManager
 import org.trustweave.credential.schema.SchemaRegistry
+import org.trustweave.credential.spi.proof.ProofEngine
 import org.trustweave.credential.spi.proof.ProofEngineConfig
 import org.trustweave.did.resolver.DidResolver
 
 /**
- * Creates a credential service with all built-in proof formats.
- *
- * All proof formats (VC-LD, VC-JWT, SD-JWT-VC) are built-in and always available.
- * No adapter registration or discovery is needed.
- *
- * **Example Usage:**
- * ```kotlin
- * val service = credentialService(didResolver)
- *
- * // Or with optional configuration
- * val service = credentialService(
- *     didResolver = didResolver,
- *     schemaRegistry = mySchemaRegistry,
- *     revocationManager = myRevocationManager
- * )
- * ```
- *
- * @param didResolver Required DID resolver for issuer/subject resolution
- * @param schemaRegistry Optional schema registry for credential validation
- * @param revocationManager Optional revocation manager for credential revocation checking
- * @return CredentialService instance with all built-in proof formats
+ * Creates a credential service with all built-in proof formats:
+ * W3C Data Integrity (`DATA_INTEGRITY`), W3C VC-JOSE (`VC_JWT`), W3C VC-COSE (`VC_COSE`),
+ * W3C `VC_SD_JWT`, IETF `SD_JWT_VC`, and legacy `VC_LD`.
  */
 fun credentialService(
     didResolver: DidResolver,
     schemaRegistry: SchemaRegistry? = null,
     revocationManager: CredentialRevocationManager? = null,
 ): CredentialService {
-    // All proof engines are built-in - create map with all engines
-    // Pass DID resolver to engines so they can resolve issuer DIDs during verification
     val engines = createBuiltInEngines(didResolver = didResolver)
     return DefaultCredentialService(
         engines = engines,
@@ -51,26 +36,6 @@ fun credentialService(
 
 /**
  * Creates a credential service with all built-in proof formats and a custom signer.
- *
- * This overload allows providing a signer function that will be used by proof engines
- * for signing operations. The signer function takes the data to sign and the key ID.
- *
- * **Example Usage:**
- * ```kotlin
- * val signer: suspend (ByteArray, String) -> ByteArray = { data, keyId ->
- *     kms.sign(KeyId(keyId), data).signature
- * }
- * val service = credentialService(
- *     didResolver = didResolver,
- *     signer = signer
- * )
- * ```
- *
- * @param didResolver Required DID resolver for issuer/subject resolution
- * @param signer Signer function for proof generation
- * @param schemaRegistry Optional schema registry for credential validation
- * @param revocationManager Optional revocation manager for credential revocation checking
- * @return CredentialService instance with all built-in proof formats and signer configured
  */
 fun credentialService(
     didResolver: DidResolver,
@@ -78,18 +43,10 @@ fun credentialService(
     schemaRegistry: SchemaRegistry? = null,
     revocationManager: CredentialRevocationManager? = null,
 ): CredentialService {
-    // Create proof engines with signer configured
-    val config =
-        ProofEngineConfig(
-            didResolver = didResolver,
-            properties = mapOf("signer" to signer),
-        )
-    val vcLdEngine = VcLdProofEngine(config)
-    val sdJwtEngine = SdJwtProofEngine(config)
     val engines =
-        mapOf(
-            ProofSuiteId.VC_LD to vcLdEngine,
-            ProofSuiteId.SD_JWT_VC to sdJwtEngine,
+        createBuiltInEngines(
+            didResolver = didResolver,
+            extraProperties = mapOf("signer" to signer),
         )
     return DefaultCredentialService(
         engines = engines,
@@ -100,40 +57,61 @@ fun credentialService(
 }
 
 /**
- * Factory object for creating CredentialService instances with custom configurations.
+ * Factory object for creating CredentialService and bare ProofEngine instances.
  */
 object CredentialServices {
     /**
-     * Public factory for the production VC-LD proof engine (Ed25519Signature2020 by default),
-     * for callers (e.g. the status-list manager) that need a bare [org.trustweave.credential.spi.proof.ProofEngine]
-     * rather than a full CredentialService. [signer] signs (data, keyId) -> signature, typically via a KMS.
+     * Public factory for the W3C Data Integrity 1.0/1.1 proof engine
+     * (`eddsa-rdfc-2022`, `eddsa-jcs-2022`, `ecdsa-rdfc-2019`, `ecdsa-jcs-2019`, `ecdsa-sd-2023`, `mldsa*-*`).
+     */
+    fun dataIntegrityProofEngine(
+        didResolver: DidResolver,
+        signer: suspend (ByteArray, String) -> ByteArray,
+    ): ProofEngine =
+        DataIntegrityProofEngine(
+            ProofEngineConfig(didResolver = didResolver, properties = mapOf("signer" to signer)),
+        )
+
+    /**
+     * Public factory for the W3C Data Integrity 1.0/1.1 proof engine backed by a [org.trustweave.kms.KeyManagementService].
+     */
+    fun dataIntegrityProofEngine(
+        didResolver: DidResolver,
+        kms: org.trustweave.kms.KeyManagementService,
+    ): ProofEngine =
+        DataIntegrityProofEngine(
+            ProofEngineConfig(didResolver = didResolver, properties = mapOf("kms" to kms)),
+        )
+
+    /**
+     * Public factory for the legacy VC-LD proof engine (`Ed25519Signature2020` / `JsonWebSignature2020`).
      */
     fun vcLdProofEngine(
         didResolver: DidResolver,
         signer: suspend (ByteArray, String) -> ByteArray,
-    ): org.trustweave.credential.spi.proof.ProofEngine =
+    ): ProofEngine =
         VcLdProofEngine(
             ProofEngineConfig(didResolver = didResolver, properties = mapOf("signer" to signer)),
         )
 
     /**
      * Creates a credential service with specified proof formats and KMS.
-     *
-     * @param kms Key management service for signing operations
-     * @param didResolver DID resolver for issuer/subject resolution
-     * @param formats List of proof suite IDs to enable (defaults to all built-in formats)
-     * @param schemaRegistry Optional schema registry for credential validation
-     * @param revocationManager Optional revocation manager for credential revocation checking
-     * @return CredentialService instance with specified proof formats
      */
     fun createCredentialService(
         kms: org.trustweave.kms.KeyManagementService,
         didResolver: DidResolver,
-        formats: List<ProofSuiteId> = listOf(ProofSuiteId.VC_LD, ProofSuiteId.SD_JWT_VC),
+        formats: List<ProofSuiteId> =
+            listOf(
+                ProofSuiteId.DATA_INTEGRITY,
+                ProofSuiteId.VC_JWT,
+                ProofSuiteId.VC_COSE,
+                ProofSuiteId.VC_SD_JWT,
+                ProofSuiteId.SD_JWT_VC,
+                ProofSuiteId.VC_LD,
+            ),
         schemaRegistry: SchemaRegistry? = null,
         revocationManager: CredentialRevocationManager? = null,
     ): CredentialService {
-        // Create signer function from KMS
         val signer: suspend (ByteArray, String) -> ByteArray = { data, keyId ->
             val signResult =
                 kms.sign(
@@ -155,20 +133,22 @@ object CredentialServices {
             }
         }
 
-        // Create config with DID resolver and signer
         val config =
             ProofEngineConfig(
                 didResolver = didResolver,
-                properties = mapOf("signer" to signer),
+                properties = mapOf("signer" to signer, "kms" to kms),
             )
 
-        // Create engines for requested formats
-        val engines = mutableMapOf<ProofSuiteId, org.trustweave.credential.spi.proof.ProofEngine>()
-        if (formats.contains(ProofSuiteId.VC_LD)) {
-            engines[ProofSuiteId.VC_LD] = VcLdProofEngine(config)
+        val engines = mutableMapOf<ProofSuiteId, ProofEngine>()
+        if (ProofSuiteId.VC_LD in formats) engines[ProofSuiteId.VC_LD] = VcLdProofEngine(config)
+        if (ProofSuiteId.DATA_INTEGRITY in formats) engines[ProofSuiteId.DATA_INTEGRITY] = DataIntegrityProofEngine(config)
+        if (ProofSuiteId.VC_JWT in formats) engines[ProofSuiteId.VC_JWT] = VcJoseProofEngine(config)
+        if (ProofSuiteId.VC_COSE in formats) engines[ProofSuiteId.VC_COSE] = VcCoseProofEngine(config)
+        if (ProofSuiteId.SD_JWT_VC in formats) {
+            engines[ProofSuiteId.SD_JWT_VC] = SdJwtProofEngine(config, SdJwtProfile.IETF_DC_SD_JWT)
         }
-        if (formats.contains(ProofSuiteId.SD_JWT_VC)) {
-            engines[ProofSuiteId.SD_JWT_VC] = SdJwtProofEngine(config)
+        if (ProofSuiteId.VC_SD_JWT in formats) {
+            engines[ProofSuiteId.VC_SD_JWT] = SdJwtProofEngine(config, SdJwtProfile.W3C_VC_SD_JWT)
         }
 
         return DefaultCredentialService(

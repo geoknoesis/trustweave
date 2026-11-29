@@ -1,7 +1,7 @@
 package org.trustweave.credential.spi.transform
 
-import org.trustweave.credential.model.vc.VerifiableCredential
 import kotlinx.serialization.json.JsonObject
+import org.trustweave.credential.model.vc.VerifiableCredential
 
 /**
  * Port interface for credential format conversion.

@@ -341,7 +341,7 @@ class SiopV2Service private constructor(
                                 buildJsonObject {
                                     put("@context", JsonArray(presentation.context.map { JsonPrimitive(it) }))
                                     put("type", JsonArray(presentation.type.map { JsonPrimitive(it.value) }))
-                                    put("holder", presentation.holder.value)
+                                    put("holder", presentation.holder?.value ?: holderDid)
                                     // The credentials presentation_submission.descriptor_map paths
                                     // (`$.verifiableCredential[i]`) index into; without them the
                                     // verifier receives an empty presentation.

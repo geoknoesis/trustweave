@@ -22,12 +22,33 @@ export type RoutedScanPayload =
   | { kind: 'unknown'; reason: string; raw: string }
 
 /**
+ * Case-insensitive pre-filter for incoming OS deep links so `app/_layout.tsx`
+ * stays 100% aligned with `classifyIncomingPayload`.
+ */
+export function isSupportedDeepLinkUrl(url: string): boolean {
+  const lower = url.trim().toLowerCase()
+  if (!lower) return false
+  return (
+    lower.startsWith('trustweavewallet://') ||
+    lower.startsWith('openid-credential-offer://') ||
+    lower.startsWith('openid4vp://') ||
+    lower.includes('/claim/') ||
+    lower.includes('/verify/') ||
+    lower.includes('credential_offer') ||
+    lower.includes('data=') ||
+    lower.includes('url=') ||
+    lower.includes('offer=') ||
+    lower.includes('request=')
+  )
+}
+
+/**
  * Unwrap custom app deep links like `trustweavewallet://scan?data=...` or
  * `trustweavewallet://open?url=...` before standard payload classification.
  */
 export function unwrapDeepLinkPayload(raw: string): string {
   const trimmed = raw.trim()
-  if (trimmed.startsWith('trustweavewallet://')) {
+  if (/^trustweavewallet:\/\//i.test(trimmed)) {
     try {
       const url = new URL(trimmed)
       const embedded =

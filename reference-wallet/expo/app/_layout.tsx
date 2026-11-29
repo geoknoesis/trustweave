@@ -9,7 +9,7 @@ import { Ionicons } from '@expo/vector-icons'
 import { AppErrorBoundary } from '@/components/AppErrorBoundary'
 import { confirmSensitiveAction, getBiometricAvailability } from '@/lib/biometrics'
 import { useWalletTheme } from '@/lib/credentialDisplay'
-import { classifyIncomingPayload } from '@/lib/qrRouter'
+import { classifyIncomingPayload, isSupportedDeepLinkUrl } from '@/lib/qrRouter'
 import { setPendingOfferRaw, setPendingPresentationQr } from '@/lib/pendingScanStore'
 import { getPreferences } from '@/lib/wallet'
 
@@ -66,15 +66,7 @@ function WalletShell() {
       ) {
         return
       }
-      if (
-        !url.startsWith('openid-credential-offer://') &&
-        !url.startsWith('openid4vp://') &&
-        !url.includes('/claim/') &&
-        !url.includes('credential_offer') &&
-        !url.includes('data=') &&
-        !url.includes('offer=') &&
-        !url.includes('request=')
-      ) {
+      if (!isSupportedDeepLinkUrl(url)) {
         return
       }
       lastHandledRef.current = { url, at: now }

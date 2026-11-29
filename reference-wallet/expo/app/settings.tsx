@@ -2,6 +2,8 @@ import { useCallback, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
   ScrollView,
   Share,
@@ -20,6 +22,7 @@ import { confirmSensitiveAction, getBiometricAvailability } from '@/lib/biometri
 import { formatIssuerLabel, monoFont, useWalletTheme } from '@/lib/credentialDisplay'
 import { demoBackendBaseUrl, fetchBackendIssuers, receiveCredential } from '@/lib/demoBackend'
 import { shortDidFingerprint } from '@/lib/issuerTrust'
+import { mapUserFriendlyError } from '@/lib/userFriendlyErrors'
 import {
   bootstrap,
   exportCredentialBackup,
@@ -107,7 +110,8 @@ export default function SettingsScreen() {
       })
       setNotice('Credential backup exported. Remember: private keys are never included in backups.')
     } catch (e) {
-      Alert.alert('Export failed', e instanceof Error ? e.message : String(e))
+      const err = mapUserFriendlyError(e, 'Export failed')
+      Alert.alert(err.title, `${err.message}\n\n${err.nextStep}`)
     }
   }
 
@@ -138,7 +142,8 @@ export default function SettingsScreen() {
       )
       await refresh()
     } catch (e) {
-      Alert.alert('Restore failed', e instanceof Error ? e.message : String(e))
+      const err = mapUserFriendlyError(e, 'Restore failed')
+      Alert.alert(err.title, `${err.message}\n\n${err.nextStep}`)
     } finally {
       setBusy(false)
     }
@@ -177,7 +182,8 @@ export default function SettingsScreen() {
         throw err
       }
     } catch (e) {
-      Alert.alert('Could not fetch demo credential', e instanceof Error ? e.message : String(e))
+      const err = mapUserFriendlyError(e, 'Could not fetch demo credential')
+      Alert.alert(err.title, `${err.message}\n\n${err.nextStep}`)
     } finally {
       setBusy(false)
     }
@@ -229,7 +235,15 @@ export default function SettingsScreen() {
 
   return (
     <>
-      <ScrollView style={[s.flex, { backgroundColor: t.bg }]} contentContainerStyle={s.container}>
+      <KeyboardAvoidingView
+        style={[s.flex, { backgroundColor: t.bg }]}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      >
+        <ScrollView
+          style={[s.flex, { backgroundColor: t.bg }]}
+          contentContainerStyle={s.container}
+          keyboardShouldPersistTaps="handled"
+        >
         {notice ? (
           <View style={[s.noticeBanner, { backgroundColor: t.infoBg, borderColor: t.primary }]}>
             <Ionicons name="information-circle-outline" size={18} color={t.primary} />
@@ -427,7 +441,8 @@ export default function SettingsScreen() {
           <Ionicons name="trash-outline" size={18} color={t.danger} />
           <Text style={[s.resetText, { color: t.danger }]}>Reset wallet</Text>
         </TouchableOpacity>
-      </ScrollView>
+        </ScrollView>
+      </KeyboardAvoidingView>
 
       <IssuerTrustSheet
         visible={pendingIssuer !== null}

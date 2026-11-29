@@ -96,7 +96,7 @@ const s = StyleSheet.create({
     width: '100%',
   },
   primaryBtnText: { fontWeight: '700', fontSize: 15 },
-  detailsToggle: { paddingVertical: 8 },
+  detailsToggle: { paddingVertical: 8, minHeight: 44, justifyContent: 'center' },
   detailsToggleText: { fontSize: 13, fontWeight: '600' },
   scroll: { maxHeight: 160, width: '100%', borderRadius: 8, padding: 10 },
   message: { fontFamily: monoFont, fontSize: 11 },

@@ -4,7 +4,7 @@ import { SafeAreaView } from 'react-native-safe-area-context'
 import { Ionicons } from '@expo/vector-icons'
 import type { ClaimRow } from '@/lib/credentialClaims'
 import { humanizeCredentialTitle, monoFont, useWalletTheme } from '@/lib/credentialDisplay'
-import { shortDidFingerprint } from '@/lib/issuerTrust'
+import { buildIssuerTrustDisplay } from '@/lib/issuerTrust'
 
 interface IssuerTrustSheetProps {
   visible: boolean
@@ -64,10 +64,13 @@ export function IssuerTrustSheet({
   }
 
   const displayTitle = credentialTitle ? humanizeCredentialTitle(credentialTitle) : undefined
-  const previewRows = (claimsPreview ?? []).filter((r) => r.value !== null).slice(0, 6)
-  const fallbackDomain =
-    issuerOrigin?.trim() ||
-    (issuerDid.startsWith('did:web:') ? shortDidFingerprint(issuerDid) : undefined)
+  const trustDisplay = buildIssuerTrustDisplay({
+    issuerDid,
+    issuerName,
+    issuerOrigin,
+    claimsPreview,
+    maxClaims: 6,
+  })
 
   return (
     <Modal
@@ -91,13 +94,11 @@ export function IssuerTrustSheet({
           <View style={[s.card, { backgroundColor: t.surface, borderColor: t.border }]}>
             <View style={s.row}>
               <Text style={[s.label, { color: t.textMuted }]}>ISSUER</Text>
-              <Text style={[s.issuerHeading, { color: t.text }]}>
-                {issuerName?.trim() || fallbackDomain || `Issuer · ${shortDidFingerprint(issuerDid)}`}
-              </Text>
-              {fallbackDomain ? (
+              <Text style={[s.issuerHeading, { color: t.text }]}>{trustDisplay.heading}</Text>
+              {trustDisplay.originSubtitle ? (
                 <View style={s.originRow}>
                   <Ionicons name="globe-outline" size={14} color={t.primary} />
-                  <Text style={[s.originText, { color: t.primary }]}>{fallbackDomain}</Text>
+                  <Text style={[s.originText, { color: t.primary }]}>{trustDisplay.originSubtitle}</Text>
                 </View>
               ) : null}
             </View>
@@ -109,11 +110,11 @@ export function IssuerTrustSheet({
               </View>
             ) : null}
 
-            {previewRows.length > 0 ? (
+            {trustDisplay.previewRows.length > 0 ? (
               <View style={[s.row, s.sectionDivider, { borderTopColor: t.border }]}>
                 <Text style={[s.label, { color: t.textMuted }]}>DETAILS INCLUDED</Text>
                 <View style={s.claimsList}>
-                  {previewRows.map((row) => (
+                  {trustDisplay.previewRows.map((row) => (
                     <View key={row.key} style={s.claimItem}>
                       <Text style={[s.claimKey, { color: t.textMuted }]}>{row.label}</Text>
                       <Text style={[s.claimVal, { color: t.text }]} numberOfLines={2}>
@@ -121,14 +122,22 @@ export function IssuerTrustSheet({
                       </Text>
                     </View>
                   ))}
+                  {trustDisplay.remainingClaimsCount > 0 ? (
+                    <Text style={[s.moreClaimsText, { color: t.textMuted }]}>
+                      +{trustDisplay.remainingClaimsCount} more{' '}
+                      {trustDisplay.remainingClaimsCount === 1 ? 'detail' : 'details'}
+                    </Text>
+                  ) : null}
                 </View>
               </View>
             ) : null}
 
-            <View style={[s.row, s.sectionDivider, { borderTopColor: t.border }]}>
-              <Text style={[s.label, { color: t.textMuted }]}>SECURITY CHECK (DID FINGERPRINT)</Text>
-              <Text style={[s.fingerprint, { color: t.textMuted }]}>{shortDidFingerprint(issuerDid)}</Text>
-            </View>
+            {trustDisplay.showFingerprintRow ? (
+              <View style={[s.row, s.sectionDivider, { borderTopColor: t.border }]}>
+                <Text style={[s.label, { color: t.textMuted }]}>SECURITY CHECK (DID FINGERPRINT)</Text>
+                <Text style={[s.fingerprint, { color: t.textMuted }]}>{trustDisplay.fingerprint}</Text>
+              </View>
+            ) : null}
 
             <Pressable
               style={s.expandRow}
@@ -225,6 +234,7 @@ const s = StyleSheet.create({
   claimItem: { gap: 1 },
   claimKey: { fontSize: 11, fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.4 },
   claimVal: { fontSize: 14, fontWeight: '500' },
+  moreClaimsText: { fontSize: 12, fontWeight: '600', marginTop: 2 },
   fingerprint: { fontFamily: monoFont, fontSize: 14, fontWeight: '600', letterSpacing: 0.3 },
   expandRow: {
     flexDirection: 'row',

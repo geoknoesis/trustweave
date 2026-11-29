@@ -21,10 +21,9 @@ interface LocalAuthModule {
 function loadOptionalLocalAuth(): LocalAuthModule | null {
   if (Platform.OS === 'web') return null
   try {
-    // Dynamic require avoids hard crash when optional native module isn't linked.
-    const moduleName = 'expo-local-authentication'
+    // Static require ensures Metro bundles expo-local-authentication on native iOS/Android builds.
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    return require(moduleName) as LocalAuthModule
+    return require('expo-local-authentication') as LocalAuthModule
   } catch {
     return null
   }
@@ -79,9 +78,20 @@ export async function confirmSensitiveAction(reason: string): Promise<boolean> {
 
   // Fallback confirmation dialog when native LocalAuthentication isn't linked.
   return new Promise<boolean>((resolve) => {
-    Alert.alert('Confirm action', reason, [
-      { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
-      { text: 'Confirm', onPress: () => resolve(true) },
-    ])
+    let settled = false
+    const done = (val: boolean) => {
+      if (settled) return
+      settled = true
+      resolve(val)
+    }
+    Alert.alert(
+      'Confirm action',
+      reason,
+      [
+        { text: 'Cancel', style: 'cancel', onPress: () => done(false) },
+        { text: 'Confirm', onPress: () => done(true) },
+      ],
+      { cancelable: true, onDismiss: () => done(false) },
+    )
   })
 }

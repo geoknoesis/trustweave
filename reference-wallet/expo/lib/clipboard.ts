@@ -12,12 +12,21 @@ interface ExpoClipboardModule {
 function loadOptionalClipboard(): ExpoClipboardModule | null {
   if (Platform.OS === 'web') return null
   try {
-    const modName = 'expo-clipboard'
+    // Static require ensures Metro bundles expo-clipboard on native iOS/Android builds.
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    return require(modName) as ExpoClipboardModule
+    return require('expo-clipboard') as ExpoClipboardModule
   } catch {
     return null
   }
+}
+
+/** True when programmatic clipboard reading is available on the current runtime. */
+export function canReadClipboard(): boolean {
+  if (Platform.OS === 'web') {
+    return typeof navigator !== 'undefined' && typeof navigator.clipboard?.readText === 'function'
+  }
+  const mod = loadOptionalClipboard()
+  return typeof mod?.getStringAsync === 'function'
 }
 
 export async function copyText(text: string, shareTitle = 'Copy value'): Promise<'copied' | 'shared'> {

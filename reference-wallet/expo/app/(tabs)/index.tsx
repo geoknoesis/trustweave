@@ -27,7 +27,12 @@ import {
   type WalletPreferences,
   type WalletState,
 } from '@/lib/wallet'
-import { credentialTrustBadge, monoFont, useWalletTheme } from '@/lib/credentialDisplay'
+import {
+  credentialTrustBadge,
+  humanizeCredentialTitle,
+  monoFont,
+  useWalletTheme,
+} from '@/lib/credentialDisplay'
 import { setPendingCredentialIdToShare } from '@/lib/pendingScanStore'
 import { mapUserFriendlyError, type FriendlyError } from '@/lib/userFriendlyErrors'
 
@@ -119,6 +124,7 @@ export default function HomeScreen() {
     return credentials.filter(
       (c) =>
         c.preview.title.toLowerCase().includes(q) ||
+        humanizeCredentialTitle(c.preview.title).toLowerCase().includes(q) ||
         (c.preview.subtitle ?? '').toLowerCase().includes(q) ||
         (c.issuerName ?? '').toLowerCase().includes(q) ||
         c.type.some((ty) => ty.toLowerCase().includes(q)),

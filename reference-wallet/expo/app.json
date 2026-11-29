@@ -52,6 +52,12 @@
       "expo-router",
       "expo-secure-store",
       [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "TrustWeave uses Face ID to protect your credentials and confirm sharing."
+        }
+      ],
+      [
         "expo-camera",
         {
           "cameraPermission": "TrustWeave uses your camera to scan QR codes when adding or sharing credentials."

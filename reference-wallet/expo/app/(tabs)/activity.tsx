@@ -89,7 +89,12 @@ export default function ActivityScreen() {
       style={[s.flex, { backgroundColor: t.bg }]}
       contentContainerStyle={s.container}
       refreshControl={
-        <RefreshControl refreshing={refreshing} onRefresh={onPullRefresh} tintColor={t.primary} />
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={onPullRefresh}
+          tintColor={t.primary}
+          colors={[t.primary]}
+        />
       }
     >
       <View style={s.headerRow}>

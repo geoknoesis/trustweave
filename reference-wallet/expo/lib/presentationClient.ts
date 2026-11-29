@@ -26,7 +26,13 @@ export async function fetchPresentationRequestFromQr(
     const res = await fetch(url, { headers: { accept: 'application/json' } })
     if (!res.ok) {
       const errBody = (await res.json().catch(() => ({}))) as { error?: string; error_description?: string }
-      throw new Error(errBody.error_description ?? errBody.error ?? `Verifier request HTTP ${res.status}`)
+      const detail = errBody.error_description ?? errBody.error
+      const msg = detail
+        ? res.status === 410 && !/\bHTTP\s+410\b/i.test(detail)
+          ? `${detail} (HTTP 410)`
+          : detail
+        : `Verifier request HTTP ${res.status}`
+      throw new Error(msg)
     }
     const normalized = normalizePresentationRequest(await res.json(), base)
     if (normalized.responseUri) {
@@ -116,7 +122,13 @@ export async function submitPresentationToVerifier(
         error_description?: string
       }
       if (!res.ok) {
-        throw new Error(body.error_description ?? body.error ?? `Verify HTTP ${res.status}`)
+        const detail = body.error_description ?? body.error
+        const msg = detail
+          ? res.status === 410 && !/\bHTTP\s+410\b/i.test(detail)
+            ? `${detail} (HTTP 410)`
+            : detail
+          : `Verify HTTP ${res.status}`
+        throw new Error(msg)
       }
       if (typeof body.valid === 'boolean') {
         return {
@@ -145,7 +157,13 @@ export async function submitPresentationToVerifier(
     })
     if (!res.ok) {
       const body = (await res.json().catch(() => ({}))) as { error?: string }
-      throw new Error(body.error ?? `Verify HTTP ${res.status}`)
+      const detail = body.error
+      const msg = detail
+        ? res.status === 410 && !/\bHTTP\s+410\b/i.test(detail)
+          ? `${detail} (HTTP 410)`
+          : detail
+        : `Verify HTTP ${res.status}`
+      throw new Error(msg)
     }
     return (await res.json()) as VerificationResponse
   } catch (e) {
@@ -154,5 +172,43 @@ export async function submitPresentationToVerifier(
       throw new Error(networkErrorHint(base, fallbackBaseUrl, Boolean(options.developerMode)))
     }
     throw e
+  }
+}
+
+/**
+ * Best-effort OpenID4VP `direct_post` decline notification (`error=access_denied`)
+ * so the verifier stops polling immediately. Never throws and aborts after `timeoutMs`.
+ */
+export async function notifyDirectPostDeclined(
+  responseUri: string,
+  state?: string,
+  timeoutMs = 2000,
+): Promise<void> {
+  if (!responseUri.trim()) return
+  const parts = ['error=access_denied']
+  if (state) {
+    parts.push(`state=${encodeURIComponent(state)}`)
+  }
+  const controller = typeof AbortController === 'function' ? new AbortController() : undefined
+  const timer =
+    controller && timeoutMs > 0
+      ? setTimeout(() => {
+          controller.abort()
+        }, timeoutMs)
+      : undefined
+  try {
+    await fetch(responseUri, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        accept: 'application/json',
+      },
+      body: parts.join('&'),
+      signal: controller?.signal,
+    })
+  } catch {
+    // Best-effort fire-and-forget: swallow network/timeout errors.
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
   }
 }

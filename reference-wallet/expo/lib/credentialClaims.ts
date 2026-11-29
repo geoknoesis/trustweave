@@ -41,10 +41,18 @@ export function humanizeCredentialTitle(raw: string): string {
     .replace(/(^|\s)([a-z])/g, (m, sp: string, ch: string) => `${sp}${ch.toUpperCase()}`)
 }
 
+function cleanSubtitleValue(val: unknown): string | undefined {
+  if (typeof val !== 'string') return undefined
+  const trimmed = val.trim()
+  if (!trimmed || trimmed.toLowerCase().startsWith('did:')) return undefined
+  return trimmed
+}
+
 /**
  * Extract a helpful cardholder/subject subtitle from credential claims across
  * common schemas (`name`, `fullName`, `employeeName`, `recipientName`,
- * `studentName`, `holderName`, `givenName` + `familyName`, `degree`, `title`).
+ * `studentName`, `holderName`, `givenName` + `familyName`, `firstName` + `lastName`,
+ * `degree`, `title`), filtering out raw `did:` identifiers.
  */
 export function extractSubjectSubtitle(
   claims: Record<string, unknown> | undefined,
@@ -60,30 +68,67 @@ export function extractSubjectSubtitle(
       'holderName',
     ] as const
     for (const key of directKeys) {
-      const val = claims[key]
-      if (typeof val === 'string' && val.trim()) return val.trim()
+      const clean = cleanSubtitleValue(claims[key])
+      if (clean) return clean
     }
-    const given = typeof claims.givenName === 'string' ? claims.givenName.trim() : ''
-    const family = typeof claims.familyName === 'string' ? claims.familyName.trim() : ''
+    const given = cleanSubtitleValue(claims.givenName) ?? ''
+    const family = cleanSubtitleValue(claims.familyName) ?? ''
     if (given || family) {
       return [given, family].filter(Boolean).join(' ')
     }
+    const first = cleanSubtitleValue(claims.firstName) ?? ''
+    const last = cleanSubtitleValue(claims.lastName) ?? ''
+    if (first || last) {
+      return [first, last].filter(Boolean).join(' ')
+    }
     for (const key of ['degree', 'title'] as const) {
-      const val = claims[key]
-      if (typeof val === 'string' && val.trim()) return val.trim()
+      const clean = cleanSubtitleValue(claims[key])
+      if (clean) return clean
     }
   }
-  return fallback?.trim() || undefined
+  return cleanSubtitleValue(fallback)
 }
 
 const ISO_DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/
 const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/
+const COMPACT_JWE_PART = /^[A-Za-z0-9_-]*$/
 
-/** Format primitive claim values cleanly for humans (`Yes`/`No` for booleans, formatted dates for ISO strings). */
+export function isCompactJweString(value: string): boolean {
+  const trimmed = value.trim()
+  const parts = trimmed.split('.')
+  if (parts.length !== 5) return false
+  // Compact JWE: protected.encrypted_key.iv.ciphertext.tag (encrypted_key may be empty for dir)
+  if (!parts[0] || !parts[2] || !parts[3] || !parts[4]) return false
+  if (!parts.every((p) => COMPACT_JWE_PART.test(p))) return false
+  try {
+    const header = JSON.parse(b64uDecodeString(parts[0])) as Record<string, unknown>
+    return Boolean(
+      header &&
+        typeof header === 'object' &&
+        (typeof header.enc === 'string' || typeof header.alg === 'string'),
+    )
+  } catch {
+    return false
+  }
+}
+
+export function isJweClaimObject(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const obj = value as Record<string, unknown>
+  return (
+    typeof obj.protected === 'string' &&
+    typeof obj.iv === 'string' &&
+    typeof obj.ciphertext === 'string' &&
+    typeof obj.tag === 'string'
+  )
+}
+
+/** Format primitive claim values cleanly for humans (`Yes`/`No` for booleans, formatted dates for ISO strings, encrypted badge for compact JWE). */
 export function formatClaimValue(value: string | number | boolean): string {
   if (typeof value === 'boolean') return value ? 'Yes' : 'No'
   if (typeof value === 'string') {
     const trimmed = value.trim()
+    if (isCompactJweString(trimmed)) return 'Protected (encrypted)'
     if (ISO_DATE_ONLY.test(trimmed)) {
       const [y, m, d] = trimmed.split('-').map(Number)
       const dt = new Date(Date.UTC(y, m - 1, d))
@@ -164,6 +209,11 @@ function flatten(rawName: string, value: unknown, depth: number, shareable: bool
     out.push({ key: keyPath, label, value: null, depth, shareable })
     if (depth >= MAX_DEPTH) return
     value.forEach((item, i) => flatten(`${rawName} ${i + 1}`, item, depth + 1, false, `${keyPath}.${i}`, out))
+    return
+  }
+
+  if (isJweClaimObject(value)) {
+    out.push({ key: keyPath, label, value: 'Protected (encrypted)', depth, shareable })
     return
   }
 

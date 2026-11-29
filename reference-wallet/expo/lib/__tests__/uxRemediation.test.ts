@@ -43,6 +43,7 @@ import {
 import {
   credentialAccent,
   credentialSummary,
+  extractCredentialExpiryEpoch,
   extractCredentialIssuedEpoch,
 } from '../credentialDisplay'
 import {
@@ -50,10 +51,12 @@ import {
   parseIncomingCredentialQr,
 } from '../credentialOfferIngress'
 import { shouldFetchBackendIssuers } from '../demoBackend'
-import { loadBackendIssuers, shortDidFingerprint } from '../issuerTrust'
+import { buildIssuerTrustDisplay, loadBackendIssuers, shortDidFingerprint } from '../issuerTrust'
 import { parseOid4VciOfferReference } from '../oid4vciOffer'
+import { fetchPresentationRequestFromQr, notifyDirectPostDeclined } from '../presentationClient'
 import { explainPublicVerificationUrlMisscan } from '../publicVerificationUrl'
-import { classifyIncomingPayload } from '../qrRouter'
+import { classifyIncomingPayload, isSupportedDeepLinkUrl, unwrapDeepLinkPayload } from '../qrRouter'
+import { explainOfferScanFailure } from '../qrScanFeedback'
 import { networkErrorHint } from '../resolveIssuerUrl'
 import type { StoredCredential } from '../storage'
 import { mapUserFriendlyError } from '../userFriendlyErrors'
@@ -357,5 +360,235 @@ describe('vc-ld claim preview, title humanization, subtitle keys, dates & contra
     const copy = explainPublicVerificationUrlMisscan()
     expect(copy).not.toContain('Share tab')
     expect(copy).not.toContain('/verifier')
+  })
+})
+
+describe('v7 UX polish: expired VP errors, raw JS errors, JWE claims, did:web dedup & vc+jwt validUntil', () => {
+  const originalFetch = global.fetch
+
+  afterEach(() => {
+    global.fetch = originalFetch
+  })
+
+  it('classifies expired/used OpenID4VP verification requests before credential-expired fallback', () => {
+    const expiredVp = mapUserFriendlyError(new Error('This verification request has expired.'))
+    expect(expiredVp.title).toBe('Verification link expired')
+    expect(expiredVp.message).toMatch(/verification request has expired/i)
+    expect(expiredVp.nextStep).toMatch(/fresh QR code/i)
+
+    const expiredVp410 = mapUserFriendlyError(new Error('This verification request has expired. (HTTP 410)'))
+    expect(expiredVp410.title).toBe('Verification link expired')
+
+    expect(mapUserFriendlyError('Your session has expired').title).toBe('Verification link expired')
+    expect(mapUserFriendlyError('This request has already been used').title).toBe('Verification link expired')
+    expect(mapUserFriendlyError('This offer has expired').title).toBe('Link expired')
+    expect(mapUserFriendlyError('Already been used').title).toBe('Link expired')
+
+    // Credential expiration must still map cleanly to Credential expired.
+    expect(mapUserFriendlyError('This credential has expired').title).toBe('Credential expired')
+  })
+
+  it('preserves HTTP 410 status in presentationClient and sends best-effort direct_post decline', async () => {
+    global.fetch = jest.fn(async () =>
+      jsonResponse({ error_description: 'This verification request has expired.' }, 410),
+    ) as typeof fetch
+
+    await expect(
+      fetchPresentationRequestFromQr({
+        v: 1,
+        type: 'trustweave-presentation-request',
+        verifierUrl: 'https://verifier.example.com',
+        requestEndpoint: '/oid4vp/request/sess-1',
+      }),
+    ).rejects.toThrow('This verification request has expired. (HTTP 410)')
+
+    const declineSpy = jest.fn(async (_url: RequestInfo | URL, _init?: RequestInit) =>
+      jsonResponse({ status: 'declined' }, 200),
+    )
+    global.fetch = declineSpy as unknown as typeof fetch
+    await notifyDirectPostDeclined('https://verifier.example.com/oid4vp/response/sess-1', 'state-42')
+    expect(declineSpy).toHaveBeenCalledTimes(1)
+    const [url, init] = declineSpy.mock.calls[0]
+    expect(url).toBe('https://verifier.example.com/oid4vp/response/sess-1')
+    expect(init?.method).toBe('POST')
+    expect(init?.body).toBe('error=access_denied&state=state-42')
+
+    // Swallows network failures without throwing
+    global.fetch = jest.fn(async () => {
+      throw new Error('Network request failed')
+    }) as typeof fetch
+    await expect(
+      notifyDirectPostDeclined('https://verifier.example.com/oid4vp/response/sess-1', 'state-42'),
+    ).resolves.toBeUndefined()
+  })
+
+  it('maps raw JS engine exceptions to calm copy and keeps details in technicalDetail only', () => {
+    const syn = mapUserFriendlyError(new SyntaxError('Unexpected token < in JSON at position 0'))
+    expect(syn.message).not.toContain('Unexpected token')
+    expect(syn.technicalDetail).toContain('SyntaxError')
+    expect(syn.technicalDetail).toContain('Unexpected token')
+
+    const typeErr = mapUserFriendlyError(new TypeError("Cannot read properties of undefined (reading 'foo')"))
+    expect(typeErr.message).not.toContain('Cannot read properties')
+    expect(typeErr.technicalDetail).toContain('TypeError')
+
+    const refErr = mapUserFriendlyError('ReferenceError: foo is not defined')
+    expect(refErr.message).not.toContain('ReferenceError')
+    expect(refErr.technicalDetail).toBe('ReferenceError: foo is not defined')
+
+    const rangeErr = mapUserFriendlyError(new RangeError('Invalid array length'))
+    expect(rangeErr.message).not.toContain('Invalid array length')
+    expect(rangeErr.technicalDetail).toContain('RangeError')
+  })
+
+  it('detects JWE encrypted claim objects and 5-part compact JWE strings', () => {
+    const jweHeader = Buffer.from(JSON.stringify({ alg: 'dir', enc: 'A256GCM' })).toString('base64url')
+    const compactJwe = `${jweHeader}..iv1234567890.ciphertext999.tag999`
+    const vcLd = {
+      '@context': ['https://www.w3.org/ns/credentials/v2'],
+      type: ['VerifiableCredential', 'HealthRecord'],
+      issuer: 'did:web:clinic.example.org',
+      credentialSubject: {
+        id: 'did:key:z6MkHolder',
+        firstName: 'Elena',
+        lastName: 'Rostova',
+        medicalNotes: {
+          protected: jweHeader,
+          iv: 'iv1234567890',
+          ciphertext: 'ciphertext999',
+          tag: 'tag999',
+        },
+        taxIdentifier: compactJwe,
+      },
+    }
+    const cred: StoredCredential = {
+      id: 'cred-jwe',
+      format: 'vc-ld',
+      credential: JSON.stringify(vcLd),
+      receivedAt: '2026-01-11T00:00:00Z',
+      issuerDid: 'did:web:clinic.example.org',
+      trustSource: 'confirmed',
+      type: ['VerifiableCredential', 'HealthRecord'],
+      subjectDid: 'did:key:z6MkHolder',
+      preview: { title: 'HealthRecord', subtitle: 'Elena Rostova' },
+      selectivelyDisclosable: [],
+    }
+
+    const rows = extractClaimsForDisplay(cred)
+    expect(rows.find((r) => r.key === 'medicalNotes')).toEqual({
+      key: 'medicalNotes',
+      label: 'Medical Notes',
+      value: 'Protected (encrypted)',
+      depth: 0,
+      shareable: false,
+    })
+    expect(rows.find((r) => r.key === 'taxIdentifier')).toEqual({
+      key: 'taxIdentifier',
+      label: 'Tax Identifier',
+      value: 'Protected (encrypted)',
+      depth: 0,
+      shareable: false,
+    })
+    // Ensure raw JWE child keys were not flattened out.
+    expect(rows.some((r) => r.key.includes('ciphertext') || r.key.includes('protected'))).toBe(false)
+
+    // firstName + lastName and DID-string guard in extractSubjectSubtitle
+    expect(extractSubjectSubtitle({ firstName: 'Elena', lastName: 'Rostova' })).toBe('Elena Rostova')
+    expect(extractSubjectSubtitle({ name: 'did:key:z6MkHolder', firstName: 'Sam', lastName: 'Ng' })).toBe('Sam Ng')
+    expect(extractSubjectSubtitle({ name: 'did:web:example.com' }, 'did:key:z6MkFallback')).toBeUndefined()
+  })
+
+  it('deduplicates did:web hostname in IssuerTrustSheet display and counts +N more details', () => {
+    const claims = Array.from({ length: 9 }, (_, i) => ({
+      key: `field${i}`,
+      label: `Field ${i}`,
+      value: `Value ${i}`,
+    }))
+
+    const noName = buildIssuerTrustDisplay({
+      issuerDid: 'did:web:issuer.example.com:i:1',
+      claimsPreview: claims,
+    })
+    expect(noName.heading).toBe('issuer.example.com')
+    expect(noName.originSubtitle).toBeUndefined()
+    expect(noName.showFingerprintRow).toBe(false)
+    expect(noName.previewRows).toHaveLength(6)
+    expect(noName.remainingClaimsCount).toBe(3)
+
+    const withName = buildIssuerTrustDisplay({
+      issuerDid: 'did:web:issuer.example.com:i:1',
+      issuerName: 'Acme University',
+      issuerOrigin: 'issuer.example.com',
+      claimsPreview: claims,
+    })
+    expect(withName.heading).toBe('Acme University')
+    expect(withName.originSubtitle).toBe('issuer.example.com')
+    expect(withName.showFingerprintRow).toBe(false)
+
+    const didKey = buildIssuerTrustDisplay({
+      issuerDid: 'did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH',
+      issuerName: 'Key Issuer',
+    })
+    expect(didKey.showFingerprintRow).toBe(true)
+  })
+
+  it('extracts vc.validUntil and vc.expirationDate fallback expiry for vc+jwt credentials', () => {
+    const kp = generateEd25519KeyPair()
+    const issDid = publicKeyToDidKey(kp.publicKey)
+    const kid = `${issDid}#${issDid.slice('did:key:'.length)}`
+
+    const jwtValidUntil = signJws(
+      {
+        iss: issDid,
+        sub: 'did:key:z6MkHolder',
+        vc: {
+          type: ['VerifiableCredential', 'EmploymentCredential'],
+          validUntil: '2029-06-30T12:00:00Z',
+          credentialSubject: { name: 'Alex' },
+        },
+      },
+      kp.privateKey,
+      kid,
+      'JWT',
+    )
+    expect(extractCredentialExpiryEpoch({ format: 'vc+jwt', credential: jwtValidUntil })).toBe(
+      Math.floor(Date.parse('2029-06-30T12:00:00Z') / 1000),
+    )
+
+    const jwtExpirationDate = signJws(
+      {
+        iss: issDid,
+        sub: 'did:key:z6MkHolder',
+        vc: {
+          type: ['VerifiableCredential', 'EmploymentCredential'],
+          expirationDate: '2030-01-01T00:00:00Z',
+          credentialSubject: { name: 'Alex' },
+        },
+      },
+      kp.privateKey,
+      kid,
+      'JWT',
+    )
+    expect(extractCredentialExpiryEpoch({ format: 'vc+jwt', credential: jwtExpirationDate })).toBe(
+      Math.floor(Date.parse('2030-01-01T00:00:00Z') / 1000),
+    )
+  })
+
+  it('aligns OS deep-link pre-filter and offer scan feedback with public verification URLs', () => {
+    expect(isSupportedDeepLinkUrl('trustweavewallet://open?url=https%3A%2F%2Fexample.com%2Fclaim%2F1')).toBe(true)
+    expect(isSupportedDeepLinkUrl('TRUSTWEAVEWALLET://scan?data=abc')).toBe(true)
+    expect(isSupportedDeepLinkUrl('OPENID4VP://authorize?request_uri=https%3A%2F%2Fexample.com%2Freq')).toBe(true)
+    expect(isSupportedDeepLinkUrl('OPENID-CREDENTIAL-OFFER://?credential_offer_uri=https%3A%2F%2Fexample.com%2Fo')).toBe(true)
+    expect(isSupportedDeepLinkUrl('https://portal.example.com/verify/abc-123')).toBe(true)
+    expect(isSupportedDeepLinkUrl('https://portal.example.com/open?url=https%3A%2F%2Fexample.com')).toBe(true)
+    expect(isSupportedDeepLinkUrl('https://example.com/unrelated')).toBe(false)
+
+    expect(unwrapDeepLinkPayload('TRUSTWEAVEWALLET://open?url=https%3A%2F%2Fexample.com%2Fclaim%2F1')).toBe(
+      'https://example.com/claim/1',
+    )
+
+    expect(explainOfferScanFailure('https://app.example.com/verify/cred-123')).toBe(
+      explainPublicVerificationUrlMisscan(),
+    )
   })
 })

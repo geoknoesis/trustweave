@@ -16,7 +16,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { CameraView, useCameraPermissions } from 'expo-camera'
 import { Ionicons } from '@expo/vector-icons'
-import { readClipboardText } from '@/lib/clipboard'
+import { canReadClipboard, readClipboardText } from '@/lib/clipboard'
 import { monoFont, useWalletTheme } from '@/lib/credentialDisplay'
 import { haptics } from '@/lib/haptics'
 
@@ -148,15 +148,17 @@ export function QrScannerSheet({
               <Text style={[s.manualTitle, { color: t.text }]}>Enter link or code manually</Text>
               <Text style={[s.manualSub, { color: t.textMuted }]}>{subtitle}</Text>
 
-              <TouchableOpacity
-                style={[s.pasteBtn, { borderColor: t.border, backgroundColor: t.surface }]}
-                onPress={() => void handlePasteFromClipboard()}
-                accessibilityRole="button"
-                accessibilityLabel="Paste from clipboard"
-              >
-                <Ionicons name="clipboard-outline" size={16} color={t.primary} />
-                <Text style={[s.pasteBtnText, { color: t.primary }]}>Paste from clipboard</Text>
-              </TouchableOpacity>
+              {canReadClipboard() ? (
+                <TouchableOpacity
+                  style={[s.pasteBtn, { borderColor: t.border, backgroundColor: t.surface }]}
+                  onPress={() => void handlePasteFromClipboard()}
+                  accessibilityRole="button"
+                  accessibilityLabel="Paste from clipboard"
+                >
+                  <Ionicons name="clipboard-outline" size={16} color={t.primary} />
+                  <Text style={[s.pasteBtnText, { color: t.primary }]}>Paste from clipboard</Text>
+                </TouchableOpacity>
+              ) : null}
 
               <TextInput
                 style={[

@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -20,7 +20,7 @@ import { StatusBar } from 'expo-status-bar'
 import { CameraView, useCameraPermissions } from 'expo-camera'
 import { Ionicons } from '@expo/vector-icons'
 import { NfcVerifierScanButton } from '@/components/NfcVerifierScanButton'
-import { readClipboardText } from '@/lib/clipboard'
+import { canReadClipboard, readClipboardText } from '@/lib/clipboard'
 import { haptics } from '@/lib/haptics'
 import { monoFont, useWalletTheme } from '@/lib/credentialDisplay'
 import { classifyIncomingPayload } from '@/lib/qrRouter'
@@ -45,6 +45,17 @@ export default function ScanScreen() {
   const [scanSuccessFlash, setScanSuccessFlash] = useState(false)
   const [pendingPublicVerifyUrl, setPendingPublicVerifyUrl] = useState<string | null>(null)
   const scanLockRef = useRef(false)
+  const cooldownTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const clipboardReadable = canReadClipboard()
+
+  useEffect(() => {
+    return () => {
+      if (cooldownTimerRef.current) {
+        clearTimeout(cooldownTimerRef.current)
+        cooldownTimerRef.current = null
+      }
+    }
+  }, [])
 
   useFocusEffect(
     useCallback(() => {
@@ -54,6 +65,10 @@ export default function ScanScreen() {
       setNotice(null)
       setPendingPublicVerifyUrl(null)
       return () => {
+        if (cooldownTimerRef.current) {
+          clearTimeout(cooldownTimerRef.current)
+          cooldownTimerRef.current = null
+        }
         setIsFocused(false)
         setTorch(false)
       }
@@ -106,7 +121,9 @@ export default function ScanScreen() {
     const accepted = handlePayload(data)
     if (!accepted) {
       // Brief cooldown so an invalid QR doesn't vibrate continuously every frame.
-      setTimeout(() => {
+      if (cooldownTimerRef.current) clearTimeout(cooldownTimerRef.current)
+      cooldownTimerRef.current = setTimeout(() => {
+        cooldownTimerRef.current = null
         scanLockRef.current = false
       }, 1600)
     }
@@ -314,15 +331,17 @@ export default function ScanScreen() {
               <Text style={[s.modalSub, { color: t.textMuted }]}>
                 Paste a credential offer link, OpenID4VCI URI, or verification request.
               </Text>
-              <TouchableOpacity
-                style={[s.pasteBtn, { borderColor: t.border, backgroundColor: t.surface }]}
-                onPress={() => void handlePasteFromClipboard()}
-                accessibilityRole="button"
-                accessibilityLabel="Paste from clipboard"
-              >
-                <Ionicons name="clipboard-outline" size={16} color={t.primary} />
-                <Text style={[s.pasteBtnText, { color: t.primary }]}>Paste from clipboard</Text>
-              </TouchableOpacity>
+              {clipboardReadable ? (
+                <TouchableOpacity
+                  style={[s.pasteBtn, { borderColor: t.border, backgroundColor: t.surface }]}
+                  onPress={() => void handlePasteFromClipboard()}
+                  accessibilityRole="button"
+                  accessibilityLabel="Paste from clipboard"
+                >
+                  <Ionicons name="clipboard-outline" size={16} color={t.primary} />
+                  <Text style={[s.pasteBtnText, { color: t.primary }]}>Paste from clipboard</Text>
+                </TouchableOpacity>
+              ) : null}
               <TextInput
                 style={[s.input, { backgroundColor: t.surface, borderColor: t.border, color: t.text }]}
                 value={paste}

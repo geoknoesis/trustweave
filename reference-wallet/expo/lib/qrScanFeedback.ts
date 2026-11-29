@@ -7,6 +7,10 @@ import { explainPublicVerificationUrlMisscan, parsePublicVerificationUrl } from 
 export function explainOfferScanFailure(raw: string): string {
   const trimmed = raw.trim()
 
+  if (parsePublicVerificationUrl(trimmed)) {
+    return explainPublicVerificationUrlMisscan()
+  }
+
   if (parsePresentationRequestQr(trimmed)) {
     return 'This is a verification request QR. Use the Scan tab to share a credential.'
   }

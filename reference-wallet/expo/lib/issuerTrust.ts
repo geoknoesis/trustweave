@@ -184,3 +184,54 @@ export function shortDidFingerprint(did: string): string {
   if (lastSegment.length <= 12) return lastSegment
   return `${lastSegment.slice(0, 6)}…${lastSegment.slice(-4)}`
 }
+
+export interface IssuerTrustDisplay {
+  heading: string
+  originSubtitle?: string
+  showFingerprintRow: boolean
+  fingerprint: string
+  previewRows: Array<{ key: string; label: string; value: string | null }>
+  remainingClaimsCount: number
+}
+
+/**
+ * Deduplicate issuer heading / origin domain / DID fingerprint for `IssuerTrustSheet`
+ * (preventing `did:web` hostnames from repeating 2–3 times when `issuerName` is absent)
+ * and compute the "+N more details" overflow count beyond `maxClaims` (default 6).
+ */
+export function buildIssuerTrustDisplay(params: {
+  issuerDid: string
+  issuerName?: string
+  issuerOrigin?: string
+  claimsPreview?: Array<{ key: string; label: string; value: string | null }>
+  maxClaims?: number
+}): IssuerTrustDisplay {
+  const fingerprint = shortDidFingerprint(params.issuerDid)
+  const trimmedName = params.issuerName?.trim() || ''
+  const domain =
+    params.issuerOrigin?.trim() ||
+    (params.issuerDid.startsWith('did:web:') ? fingerprint : '')
+
+  const heading = trimmedName || domain || `Issuer · ${fingerprint}`
+  const originSubtitle =
+    domain && domain.toLowerCase() !== heading.toLowerCase() ? domain : undefined
+
+  const shownLower = new Set(
+    [heading, originSubtitle].filter(Boolean).map((v) => v!.toLowerCase()),
+  )
+  const showFingerprintRow = !shownLower.has(fingerprint.toLowerCase())
+
+  const allValueRows = (params.claimsPreview ?? []).filter((r) => r.value !== null)
+  const limit = params.maxClaims ?? 6
+  const previewRows = allValueRows.slice(0, limit)
+  const remainingClaimsCount = Math.max(0, allValueRows.length - previewRows.length)
+
+  return {
+    heading,
+    originSubtitle,
+    showFingerprintRow,
+    fingerprint,
+    previewRows,
+    remainingClaimsCount,
+  }
+}

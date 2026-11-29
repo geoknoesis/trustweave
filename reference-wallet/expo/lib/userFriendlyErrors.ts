@@ -87,10 +87,28 @@ export function mapUserFriendlyError(err: unknown, fallbackTitle = 'Something we
     )
   }
 
-  if (lower.includes('expired_token') || lower.includes('no longer valid or has expired')) {
+  if (
+    lower.includes('verification request has expired') ||
+    lower.includes('session has expired') ||
+    lower.includes('request has already been used') ||
+    (lower.includes('verification') && lower.includes('already been used'))
+  ) {
+    return withDetail(
+      'Verification link expired',
+      'This verification request has expired or has already been used.',
+      'Ask the verifier to generate a fresh QR code and scan it again.',
+    )
+  }
+
+  if (
+    lower.includes('expired_token') ||
+    lower.includes('no longer valid or has expired') ||
+    lower.includes('offer has expired') ||
+    lower.includes('already been used')
+  ) {
     return withDetail(
       'Link expired',
-      'This invitation or verification session has expired.',
+      'This invitation or verification link has expired or has already been used.',
       'Request a new QR code from the organization and scan it again.',
     )
   }
@@ -131,6 +149,13 @@ export function mapUserFriendlyError(err: unknown, fallbackTitle = 'Something we
     )
   }
   if (status === 410) {
+    if (lower.includes('verifier') || lower.includes('verification') || lower.includes('session')) {
+      return withDetail(
+        'Verification link expired',
+        'This verification request has expired or has already been used.',
+        'Ask the verifier to generate a fresh QR code and scan it again.',
+      )
+    }
     return withDetail(
       'Invitation no longer available',
       'This offer has expired or has already been claimed.',
@@ -215,6 +240,34 @@ export function mapUserFriendlyError(err: unknown, fallbackTitle = 'Something we
       raw,
       'Add the requested credential from its issuer first, then scan this verification QR again.',
     )
+  }
+
+  const isJsEngineError =
+    err instanceof SyntaxError ||
+    err instanceof TypeError ||
+    err instanceof ReferenceError ||
+    err instanceof RangeError ||
+    (err instanceof Error &&
+      (err.name === 'SyntaxError' ||
+        err.name === 'TypeError' ||
+        err.name === 'ReferenceError' ||
+        err.name === 'RangeError')) ||
+    /\b(syntaxerror|typeerror|referenceerror|rangeerror)\b/i.test(raw) ||
+    lower.includes('cannot read propert') ||
+    lower.includes('unexpected token') ||
+    lower.includes('json parse error') ||
+    lower.includes('is not a function') ||
+    lower.includes('is not defined')
+
+  if (isJsEngineError) {
+    const technical =
+      err instanceof Error && err.name && !raw.startsWith(err.name) ? `${err.name}: ${raw}` : raw
+    return {
+      title: fallbackTitle,
+      message: 'An unexpected technical error occurred while processing this request.',
+      nextStep: 'Please try again. If the problem continues, ask the organization for a new QR code.',
+      technicalDetail: technical || undefined,
+    }
   }
 
   return withDetail(

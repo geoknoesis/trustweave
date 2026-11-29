@@ -48,6 +48,7 @@ import {
 import { isCredentialBoundToHolder, bindingMismatchDetail } from '@/lib/holderBinding'
 import {
   fetchPresentationRequestFromQr,
+  notifyDirectPostDeclined,
   submitPresentationToVerifier,
 } from '@/lib/presentationClient'
 import {
@@ -230,8 +231,11 @@ export default function PresentScreen() {
     [selected],
   )
   const fullSharePreviewClaims = useMemo(
-    () => (selected && selected.format !== 'vc+sd-jwt' ? extractClaimsForDisplay(selected) : []),
-    [selected],
+    () =>
+      selected && (selected.format !== 'vc+sd-jwt' || shareableClaims.length === 0)
+        ? extractClaimsForDisplay(selected)
+        : [],
+    [selected, shareableClaims.length],
   )
   const sharedCount = useMemo(
     () => shareableClaims.filter((c) => disclose[c.name]).length,
@@ -448,6 +452,18 @@ export default function PresentScreen() {
             <TouchableOpacity
               style={[s.primaryBtn, { backgroundColor: t.primary, width: '100%', marginTop: 12 }]}
               onPress={() => {
+                const isDirectPost = Boolean(
+                  request?.responseMode === 'direct_post' ||
+                    request?.responseUri ||
+                    verifierQr?.verifyEndpoint?.includes('/oid4vp/response/'),
+                )
+                if (isDirectPost) {
+                  // SaaS OpenID4VP sessions transition out of PENDING once evaluated;
+                  // scan a fresh verification QR instead of resubmitting to a consumed session.
+                  resetFlow()
+                  router.replace('/scan')
+                  return
+                }
                 setShowTechChecks(false)
                 setStatus({ kind: 'idle' })
                 setPhase(verifierQr && request ? 'consent' : 'scan')
@@ -748,13 +764,15 @@ export default function PresentScreen() {
             )
           })}
         </View>
-      ) : selected && selected.format !== 'vc+sd-jwt' ? (
+      ) : selected ? (
         <View style={[s.card, { backgroundColor: t.surface, borderColor: t.border }]}>
           <Text style={[s.sectionLabel, { color: t.textMuted, marginTop: 0 }]}>
             DETAILS THAT WILL BE SHARED
           </Text>
           <Text style={[s.shareExplainer, { color: t.textMuted }]}>
-            This credential format shares all listed details together.
+            {selected.format === 'vc+sd-jwt'
+              ? 'This credential has no optional fields — all listed details will be shared together.'
+              : 'This credential format shares all listed details together.'}
           </Text>
           {fullSharePreviewClaims.length > 0 ? (
             <View style={s.readonlyList}>
@@ -857,6 +875,9 @@ export default function PresentScreen() {
       <TouchableOpacity
         style={[s.outlineBtn, { borderColor: t.border }]}
         onPress={() => {
+          if (request?.responseUri) {
+            void notifyDirectPostDeclined(request.responseUri, request.state)
+          }
           resetFlow()
           if (router.canDismiss()) router.dismissAll()
           router.replace('/')

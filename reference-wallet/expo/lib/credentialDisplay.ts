@@ -132,8 +132,22 @@ export function extractCredentialExpiryEpoch(cred: Pick<StoredCredential, 'forma
     if (cred.format === 'vc+jwt') {
       const parts = cred.credential.split('.')
       if (parts.length !== 3) return null
-      const payload = JSON.parse(b64uDecodeString(parts[1])) as { exp?: unknown }
-      return typeof payload.exp === 'number' ? Math.trunc(payload.exp) : null
+      const payload = JSON.parse(b64uDecodeString(parts[1])) as {
+        exp?: unknown
+        vc?: { validUntil?: unknown; expirationDate?: unknown }
+      }
+      if (typeof payload.exp === 'number') return Math.trunc(payload.exp)
+      const iso =
+        typeof payload.vc?.validUntil === 'string'
+          ? payload.vc.validUntil
+          : typeof payload.vc?.expirationDate === 'string'
+            ? payload.vc.expirationDate
+            : null
+      if (iso) {
+        const ms = Date.parse(iso)
+        return Number.isFinite(ms) ? Math.floor(ms / 1000) : null
+      }
+      return null
     }
     const parsed = JSON.parse(cred.credential) as { validUntil?: unknown; expirationDate?: unknown }
     const iso = typeof parsed.validUntil === 'string' ? parsed.validUntil : typeof parsed.expirationDate === 'string' ? parsed.expirationDate : null

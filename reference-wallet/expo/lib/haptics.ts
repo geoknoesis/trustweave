@@ -30,6 +30,8 @@ export const haptics = {
       void mod.selectionAsync().catch(() => {})
       return
     }
+    // On iOS, Vibration.vibrate(ms) ignores duration and emits a harsh ~400ms buzz.
+    if (Platform.OS !== 'android') return
     Vibration.vibrate(10)
   },
   success() {
@@ -39,6 +41,7 @@ export const haptics = {
       void mod.notificationAsync(mod.NotificationFeedbackType.Success).catch(() => {})
       return
     }
+    if (Platform.OS !== 'android') return
     Vibration.vibrate(25)
   },
   warning() {
@@ -48,6 +51,7 @@ export const haptics = {
       void mod.notificationAsync(mod.NotificationFeedbackType.Warning).catch(() => {})
       return
     }
+    if (Platform.OS !== 'android') return
     Vibration.vibrate([0, 20, 35, 20])
   },
   error() {
@@ -57,6 +61,7 @@ export const haptics = {
       void mod.notificationAsync(mod.NotificationFeedbackType.Error).catch(() => {})
       return
     }
+    if (Platform.OS !== 'android') return
     Vibration.vibrate([0, 35, 45, 35])
   },
 }

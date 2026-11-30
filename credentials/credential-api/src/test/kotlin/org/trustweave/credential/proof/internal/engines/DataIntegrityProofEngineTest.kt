@@ -290,4 +290,56 @@ class DataIntegrityProofEngineTest {
             val brokenResult = rig.engine.verify(brokenVc, VerificationOptions(checkRevocation = false))
             assertIs<VerificationResult.Invalid>(brokenResult)
         }
+
+    @Test
+    fun `does not mutate global JVM java security providers`() =
+        runBlocking {
+            val previousBc = java.security.Security.getProvider("BC")
+            if (previousBc != null) {
+                java.security.Security.removeProvider("BC")
+            }
+            try {
+                val rig = MultiKeyRig()
+                val (issuerDoc, issuerKeyId) = rig.createDid("did:example:issuer-no-bc", Algorithm.P256)
+                val request =
+                    IssuanceRequest(
+                        format = ProofSuiteId.DATA_INTEGRITY,
+                        issuer = Issuer.IriIssuer(Iri(issuerDoc.id.value)),
+                        issuerKeyId = issuerKeyId,
+                        credentialSubject =
+                            CredentialSubject(
+                                id = Iri("did:example:subject-no-bc"),
+                                claims =
+                                    mapOf(
+                                        "name" to JsonPrimitive("Grace"),
+                                        "role" to JsonPrimitive("Architect"),
+                                    ),
+                            ),
+                        type = listOf(CredentialType.fromString("VerifiableCredential")),
+                        proofOptions =
+                            proofOptions {
+                                option(DataIntegrityProofEngine.CRYPTOSUITE_OPTION, CredentialConstants.Cryptosuites.ECDSA_SD_2023)
+                                option(
+                                    DataIntegrityProofEngine.MANDATORY_POINTERS_OPTION,
+                                    listOf("/type", "/issuer", "/credentialSubject/id", "/credentialSubject/name"),
+                                )
+                                option(
+                                    JsonLdDocumentBuilder.CONTEXTS_OPTION,
+                                    listOf(CredentialConstants.VcContexts.VC_2_0, TEST_CONTEXT_URL),
+                                )
+                            },
+                    )
+                val baseVc = rig.engine.issue(request)
+                assertIs<VerificationResult.Valid>(rig.engine.verify(baseVc, VerificationOptions(checkRevocation = false)))
+                assertEquals(
+                    null,
+                    java.security.Security.getProvider("BC"),
+                    "DataIntegrityProofEngine must use a private BouncyCastleProvider without registering it globally",
+                )
+            } finally {
+                if (previousBc != null && java.security.Security.getProvider("BC") == null) {
+                    java.security.Security.addProvider(previousBc)
+                }
+            }
+        }
 }

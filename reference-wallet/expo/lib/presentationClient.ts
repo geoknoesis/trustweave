@@ -1,5 +1,7 @@
-import { fetchWithTimeout, formatHttpError } from './fetchWithTimeout'
+import { assertAllowedTransport, fetchWithTimeout, formatHttpError } from './fetchWithTimeout'
 import {
+  analyzeVerifierIdentity,
+  evaluatePresentationShareGuard,
   normalizePresentationRequest,
   type PresentationRequestParams,
   type PresentationRequestQrPayload,
@@ -18,7 +20,11 @@ export async function fetchPresentationRequestFromQr(
   fallbackBaseUrl?: string,
   options: { developerMode?: boolean; signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<PresentationRequestParams> {
+  const allowHttp = Boolean(options.developerMode)
   if (qr.presentationRequest) {
+    if (qr.presentationRequest.responseUri) {
+      assertAllowedTransport(qr.presentationRequest.responseUri, { allowHttp })
+    }
     return qr.presentationRequest
   }
   const base = resolveVerifierUrl(qr.verifierUrl, fallbackBaseUrl)
@@ -26,7 +32,7 @@ export async function fetchPresentationRequestFromQr(
   try {
     const res = await fetchWithTimeout(
       url,
-      { headers: { accept: 'application/json' }, signal: options.signal },
+      { headers: { accept: 'application/json' }, signal: options.signal, allowHttp },
       options.timeoutMs,
     )
     if (!res.ok) {
@@ -37,6 +43,7 @@ export async function fetchPresentationRequestFromQr(
     const normalized = normalizePresentationRequest(await res.json(), base)
     if (normalized.responseUri) {
       normalized.responseUri = resolveVerifierUrl(normalized.responseUri, fallbackBaseUrl)
+      assertAllowedTransport(normalized.responseUri, { allowHttp })
     }
     return normalized
   } catch (e) {
@@ -91,11 +98,24 @@ export async function submitPresentationToVerifier(
   requestParams?: PresentationRequestParams,
   options: { developerMode?: boolean; signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<VerificationResponse> {
+  const allowHttp = Boolean(options.developerMode)
   const base = resolveVerifierUrl(qr.verifierUrl, fallbackBaseUrl)
   const directPost = isDirectPostSubmission(qr, requestParams)
   const url = directPost && requestParams?.responseUri
     ? resolveVerifierUrl(requestParams.responseUri, fallbackBaseUrl)
     : verifyUrl(qr, base)
+
+  assertAllowedTransport(url, { allowHttp })
+  if (requestParams) {
+    const identity = analyzeVerifierIdentity(
+      { ...qr, verifierUrl: base },
+      { ...requestParams, responseUri: directPost ? url : requestParams.responseUri },
+    )
+    const guard = evaluatePresentationShareGuard(identity, { developerMode: allowHttp })
+    if (guard.blocked) {
+      throw new Error(guard.message ?? 'Presentation submission blocked for security reasons.')
+    }
+  }
 
   try {
     if (directPost) {
@@ -116,6 +136,7 @@ export async function submitPresentationToVerifier(
           },
           body: formParts.join('&'),
           signal: options.signal,
+          allowHttp,
         },
         options.timeoutMs,
       )
@@ -157,6 +178,7 @@ export async function submitPresentationToVerifier(
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ presentation, format, expectedNonce }),
         signal: options.signal,
+        allowHttp,
       },
       options.timeoutMs,
     )
@@ -183,8 +205,14 @@ export async function notifyDirectPostDeclined(
   responseUri: string,
   state?: string,
   timeoutMs = 2000,
+  options: { allowHttp?: boolean } = {},
 ): Promise<void> {
   if (!responseUri.trim()) return
+  try {
+    assertAllowedTransport(responseUri, { allowHttp: options.allowHttp })
+  } catch {
+    return
+  }
   const parts = ['error=access_denied']
   if (state) {
     parts.push(`state=${encodeURIComponent(state)}`)

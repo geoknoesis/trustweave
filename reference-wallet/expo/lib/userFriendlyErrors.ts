@@ -116,7 +116,47 @@ export function mapUserFriendlyError(err: unknown, fallbackTitle = 'Something we
     )
   }
 
-  // 2. TLS / SSL certificate errors (check before generic network failure)
+  // 2. Transport security, backup passphrase & TLS / SSL certificate errors
+  if (lower.includes('unencrypted http://') || lower.includes('http:// links are blocked')) {
+    return withDetail(
+      'Unencrypted link blocked',
+      'Unencrypted http:// links are blocked. Enable Developer Mode in Settings only for local testing.',
+      'Ask the organization for an https:// link, or enable Developer Mode in Settings for local development.',
+    )
+  }
+
+  if (lower.includes('wrong backup passphrase')) {
+    return withDetail(
+      'Incorrect passphrase',
+      'The backup could not be decrypted. Check your passphrase and make sure the full backup text was pasted.',
+      'Re-enter the passphrase you set when exporting this backup and try again.',
+    )
+  }
+
+  if (lower.includes('backup passphrase must be at least')) {
+    return withDetail(
+      'Passphrase too short',
+      raw,
+      'Choose a passphrase with at least 8 characters to protect your backup.',
+    )
+  }
+
+  if (lower.includes('this backup is encrypted') || lower.includes('enter your backup passphrase')) {
+    return withDetail(
+      'Passphrase required',
+      'This backup is encrypted and requires your passphrase to decrypt.',
+      'Enter the passphrase you used when exporting this backup.',
+    )
+  }
+
+  if (lower.includes('client_id') && lower.includes('response_uri')) {
+    return withDetail(
+      'Verifier domain mismatch',
+      raw,
+      'Decline this request and confirm the link with the organization, or enable Developer Mode in Settings only for local testing.',
+    )
+  }
+
   if (
     lower.includes('certificate') ||
     lower.includes('err_cert') ||

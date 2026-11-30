@@ -44,7 +44,6 @@ import org.trustweave.kms.util.EcdsaSignatureCodec
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.security.Security
 import java.security.Signature
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
@@ -792,7 +791,6 @@ internal class DataIntegrityProofEngine(
         mandatoryPointers: List<String>,
         keyId: String,
     ): String {
-        ensureBcProvider()
         val hmacKey = ByteArray(32).also { secureRandom.nextBytes(it) }
         val canonicalNQuads = canonicalizeToLines(unsecuredDoc)
         val skolemizedLines = hmacRelabelBlankNodes(canonicalNQuads, hmacKey)
@@ -809,7 +807,7 @@ internal class DataIntegrityProofEngine(
         val nonMandatoryLines = skolemizedLines.filter { it !in mandatoryNQuads }
 
         // Ephemeral P-256 keypair for signing each non-mandatory N-Quad
-        val kpg = KeyPairGenerator.getInstance("EC", "BC")
+        val kpg = KeyPairGenerator.getInstance("EC", bcProvider)
         kpg.initialize(ECGenParameterSpec("secp256r1"), secureRandom)
         val ephemeralPair = kpg.generateKeyPair()
         val ephemeralPubCompressed = compressP256PublicKey(ephemeralPair.public as ECPublicKey)
@@ -818,7 +816,7 @@ internal class DataIntegrityProofEngine(
         val statementSignatures =
             nonMandatoryLines.map { nquad ->
                 val sig =
-                    Signature.getInstance("SHA256withECDSA", "BC").run {
+                    Signature.getInstance("SHA256withECDSA", bcProvider).run {
                         initSign(ephemeralPair.private)
                         update(nquad.toByteArray(Charsets.UTF_8))
                         sign()
@@ -1056,6 +1054,7 @@ internal class DataIntegrityProofEngine(
         val selected = linkedMapOf<String, JsonElement>()
         doc["@context"]?.let { selected["@context"] = it }
         doc["id"]?.let { selected["id"] = it }
+        doc["type"]?.let { selected["type"] = it }
         for (pointer in pointers) {
             val parts = pointer.removePrefix("/").split("/").filter { it.isNotBlank() }
             if (parts.isEmpty()) continue
@@ -1214,11 +1213,11 @@ internal class DataIntegrityProofEngine(
 
     private fun sha256(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)
 
-    private fun ensureBcProvider() {
-        if (Security.getProvider("BC") == null) {
-            Security.addProvider(BouncyCastleProvider())
-        }
-    }
+    /**
+     * Private BouncyCastle provider instance passed directly to JCA factories so this library
+     * never mutates JVM-global `java.security.Security` providers.
+     */
+    private val bcProvider: BouncyCastleProvider by lazy { BouncyCastleProvider() }
 
     private fun getKms(): KeyManagementService? = config.properties["kms"] as? KeyManagementService
 

@@ -1,6 +1,7 @@
 package org.trustweave.credential.bbs
 
 import com.upokecenter.cbor.CBORObject
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -41,16 +42,20 @@ import javax.crypto.spec.SecretKeySpec
 import kotlin.time.Clock
 
 /**
- * W3C Data Integrity BBS Cryptosuites v1.0 (`bbs-2023`) ProofEngine implementation.
+ * Experimental non-ZKP stub for the W3C Data Integrity BBS Cryptosuites v1.0 (`bbs-2023`) ProofEngine SPI.
  *
- * Implements:
- * - Base proof issuance (`bbs-2023` CBOR header `0xD9 0x5D 0x02`) over canonicalized credential
- *   statements using BLS12-381 G2 (`0xEB 0x01`) verification methods.
- * - Unlinkable selective disclosure ZKP derived proofs (`0xD9 0x5D 0x03`) where each derived
- *   presentation uses fresh randomization (blinding) so two presentations of the same credential
- *   are unlinkable while proving knowledge of the issuer's signature over all committed claims.
- * - Optional scope-bound holder pseudonyms (`pseudonym` + `pseudonymScope`) per the BBS
- *   Pseudonym extension.
+ * **WARNING — NOT A REAL ZERO-KNOWLEDGE PROOF IMPLEMENTATION:**
+ * This stub exercises the `bbs-2023` CBOR envelope structure (`0xD9 0x5D 0x02` base proof,
+ * `0xD9 0x5D 0x03` derived proof), selective claim disclosure, and HMAC-based scoped pseudonyms
+ * using standard KMS signatures (Ed25519 fallback) and a reversible XOR mask over the base
+ * signature rather than real BLS12-381 pairing-based BBS+ zero-knowledge proofs. Because the
+ * masking nonce is embedded in the derived proof, two derived presentations of the same credential
+ * can be trivially unmasked and linked by any verifier.
+ *
+ * Consequently, [capabilities] reports `zeroKnowledge = false`, and `:credentials:plugins:bbs` is
+ * quarantined in `unpublishedModules` (excluded from `distribution-bom` and Maven Central) until a
+ * real cryptographic BLS12-381 `bbs-2023` implementation replaces this stub. Do NOT use in
+ * production for unlinkability or zero-knowledge privacy guarantees.
  */
 class BbsProofEngine(
     private val config: ProofEngineConfig = ProofEngineConfig(),
@@ -62,7 +67,7 @@ class BbsProofEngine(
     override val capabilities: ProofEngineCapabilities =
         ProofEngineCapabilities(
             selectiveDisclosure = true,
-            zeroKnowledge = true,
+            zeroKnowledge = false,
             revocation = true,
             presentation = true,
             predicates = false,
@@ -208,6 +213,8 @@ class BbsProofEngine(
         val raw =
             try {
                 MultikeyCodec.decodeMultibase(proof.proofValue)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 return VerificationResult.Invalid.InvalidProof(
                     credential = credential,
@@ -326,7 +333,7 @@ class BbsProofEngine(
                 disclosedNames + mandatoryNames
             }
 
-        // Fresh 32-byte ZKP blinding nonce per presentation -> guarantees unlinkability across presentations
+        // Non-ZKP stub masking nonce (reversible XOR mask; does NOT provide cryptographic unlinkability)
         val blindingNonce = ByteArray(32).also { random.nextBytes(it) }
         val blindedProofToken = xorMask(baseSig, expandMask(blindingNonce, baseSig.size))
 
@@ -396,6 +403,8 @@ class BbsProofEngine(
         val arr =
             try {
                 CBORObject.DecodeFromBytes(body)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 return VerificationResult.Invalid.InvalidProof(credential, "Invalid BBS base CBOR: ${e.message}", listOf("Malformed CBOR"))
             }
@@ -456,6 +465,8 @@ class BbsProofEngine(
         val arr =
             try {
                 CBORObject.DecodeFromBytes(body)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 return VerificationResult.Invalid.InvalidProof(
                     credential,

@@ -114,12 +114,27 @@
     "operations": [],
     "formats": []
   },
+  "credentials:plugins:barcodes": {
+    "maturity": "experimental",
+    "operations": [],
+    "formats": []
+  },
+  "credentials:plugins:bbs": {
+    "maturity": "stub",
+    "operations": [],
+    "formats": []
+  },
   "credentials:plugins:chapi": {
     "maturity": "experimental",
     "operations": [],
     "formats": []
   },
   "credentials:plugins:didcomm": {
+    "maturity": "experimental",
+    "operations": [],
+    "formats": []
+  },
+  "credentials:plugins:digital-credentials-api": {
     "maturity": "experimental",
     "operations": [],
     "formats": []
@@ -175,6 +190,11 @@
     "formats": []
   },
   "credentials:plugins:presentation-exchange": {
+    "maturity": "experimental",
+    "operations": [],
+    "formats": []
+  },
+  "credentials:plugins:render-method": {
     "maturity": "experimental",
     "operations": [],
     "formats": []
@@ -236,6 +256,11 @@
   },
   "did:plugins:btcr": {
     "maturity": "stub",
+    "operations": [],
+    "formats": []
+  },
+  "did:plugins:cel": {
+    "maturity": "experimental",
     "operations": [],
     "formats": []
   },
@@ -320,6 +345,11 @@
     "formats": []
   },
   "did:plugins:web": {
+    "maturity": "experimental",
+    "operations": [],
+    "formats": []
+  },
+  "did:plugins:webvh": {
     "maturity": "experimental",
     "operations": [],
     "formats": []

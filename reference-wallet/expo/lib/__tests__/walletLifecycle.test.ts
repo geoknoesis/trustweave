@@ -121,12 +121,23 @@ describe('Expo wallet end-to-end security & UX lifecycle', () => {
     const vp = await createPresentation([stored.credential.id], 'https://verifier.example', 'nonce-1', ['degree'])
     expect(vp.split('~').length).toBe(3) // issuerJwt ~ 1 selected disclosure ~ kbJwt
 
-    // 4. Backup JSON explicitly omits private keys.
-    const backupJson = await exportCredentialBackup()
+    // 4. Encrypted backup explicitly omits private keys and hides plaintext claims.
+    const backupPassphrase = 'correct-horse-battery-staple'
+    const backupJson = await exportCredentialBackup(backupPassphrase)
     expect(backupJson).not.toContain(state.holder.privateKey)
-    const parsedBackup = JSON.parse(backupJson) as { containsPrivateKeys: boolean; credentials: unknown[] }
+    expect(backupJson).not.toContain('Alice Johnson')
+    const parsedBackup = JSON.parse(backupJson) as {
+      schema: string
+      kdf: string
+      iterations: number
+      cipher: string
+      containsPrivateKeys: boolean
+    }
+    expect(parsedBackup.schema).toBe('trustweave-backup-encrypted-v1')
+    expect(parsedBackup.kdf).toBe('PBKDF2-HMAC-SHA256')
+    expect(parsedBackup.iterations).toBe(100_000)
+    expect(parsedBackup.cipher).toBe('AES-256-GCM')
     expect(parsedBackup.containsPrivateKeys).toBe(false)
-    expect(parsedBackup.credentials).toHaveLength(1)
 
     // 5. Removing accepted issuer blocks future presentations of that issuer's credentials.
     await removeAcceptedIssuer(issuerDid)
@@ -134,21 +145,33 @@ describe('Expo wallet end-to-end security & UX lifecycle', () => {
       createPresentation([stored.credential.id], 'https://verifier.example', 'nonce-2', ['degree']),
     ).rejects.toThrow(/removed from your trusted issuers/i)
 
-    // 6. Restoring backup fails closed on untrusted issuer until confirmed, and rejects foreign holder backups.
-    const restoreUntrusted = await restoreCredentialBackup(backupJson, { configuredIssuers: [] })
+    // 6. Restoring backup rejects wrong passphrase, fails closed on untrusted issuer until confirmed,
+    //    and rejects foreign holder backups.
+    await expect(restoreCredentialBackup(backupJson, 'wrong-passphrase-123')).rejects.toThrow(
+      /wrong backup passphrase/i,
+    )
+
+    const restoreUntrusted = await restoreCredentialBackup(backupJson, backupPassphrase, {
+      configuredIssuers: [],
+    })
     expect(restoreUntrusted.restored).toBe(0)
+    expect(restoreUntrusted.wasLegacyUnencrypted).toBe(false)
     expect(restoreUntrusted.untrustedIssuers).toEqual([issuerDid])
 
-    const restoreConfirmed = await restoreCredentialBackup(backupJson, {
+    const restoreConfirmed = await restoreCredentialBackup(backupJson, backupPassphrase, {
       configuredIssuers: [],
       confirmedIssuer: issuerDid,
     })
     expect(restoreConfirmed.restored).toBe(1)
+    expect(restoreConfirmed.wasLegacyUnencrypted).toBe(false)
 
-    const foreignBackup = JSON.stringify({
-      ...JSON.parse(backupJson),
+    const foreignLegacyBackup = JSON.stringify({
+      schema: 'trustweave-credential-backup-v1',
+      exportedAt: new Date().toISOString(),
       holderDid: 'did:key:z6MkDifferentHolder',
+      containsPrivateKeys: false,
+      credentials: [],
     })
-    await expect(restoreCredentialBackup(foreignBackup)).rejects.toThrow(/different wallet key/i)
-  })
+    await expect(restoreCredentialBackup(foreignLegacyBackup)).rejects.toThrow(/different wallet key/i)
+  }, 20_000)
 })

@@ -22,12 +22,15 @@ on:
       - 'common/**'
       - 'did/did-core/**'
       - 'did/plugins/web/**'
+      - 'did/plugins/webvh/**'
       - 'kms/kms-core/**'
       - 'wallet/wallet-core/**'
       - 'credentials/credential-api/**'
+      - 'credentials/plugins/digital-credentials-api/**'
       - 'credentials/plugins/oidc4vp/**'
       - 'credentials/plugins/oidc4vci/**'
       - 'credentials/plugins/didcomm/**'
+      - 'credentials/vc-api-server/**'
       - 'signatures/etsi-validation/**'
       - 'trust-registry/trust-registry-core/**'
       - 'trust/**'
@@ -88,12 +91,15 @@ jobs:
           :common:compileKotlin
           :did:did-core:compileKotlin
           :did:plugins:web:compileKotlin
+          :did:plugins:webvh:compileKotlin
           :kms:kms-core:compileKotlin
           :wallet:wallet-core:compileKotlin
           :credentials:credential-api:compileKotlin
+          :credentials:plugins:digital-credentials-api:compileKotlin
           :credentials:plugins:oidc4vp:compileKotlin
           :credentials:plugins:oidc4vci:compileKotlin
           :credentials:plugins:didcomm:compileKotlin
+          :credentials:vc-api-server:compileKotlin
           :signatures:etsi-validation:compileKotlin
           :trust-registry:trust-registry-core:compileKotlin
           :trust:compileKotlin

@@ -8,6 +8,42 @@
 
 export const DEFAULT_FETCH_TIMEOUT_MS = 15_000
 
+export const INSECURE_HTTP_ERROR_MESSAGE =
+  'Unencrypted http:// links are blocked. Enable Developer Mode in Settings only for local testing.'
+
+export interface FetchWithTimeoutInit extends RequestInit {
+  /** Allow cleartext `http://` URLs (only when Developer Mode is explicitly enabled for local testing). */
+  allowHttp?: boolean
+}
+
+/**
+ * Enforce HTTPS transport in JS unless cleartext HTTP has been explicitly opted into
+ * (e.g. Developer Mode enabled in Settings for local LAN/dev testing).
+ */
+export function assertAllowedTransport(
+  input: RequestInfo | URL,
+  options: { allowHttp?: boolean } = {},
+): void {
+  const raw =
+    typeof input === 'string'
+      ? input
+      : input instanceof URL
+        ? input.toString()
+        : input.url
+  let parsed: URL
+  try {
+    parsed = new URL(raw)
+  } catch {
+    throw new Error('Invalid network request URL.')
+  }
+  if (parsed.protocol === 'https:') return
+  if (parsed.protocol === 'http:') {
+    if (options.allowHttp === true) return
+    throw new Error(INSECURE_HTTP_ERROR_MESSAGE)
+  }
+  throw new Error('Only https:// URLs are supported for network requests.')
+}
+
 export function isUserAbortError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false
   const e = err as { name?: unknown; message?: unknown; isUserCancel?: unknown }
@@ -27,18 +63,21 @@ export function formatHttpError(
 
 export async function fetchWithTimeout(
   input: RequestInfo | URL,
-  init: RequestInit = {},
+  init: FetchWithTimeoutInit = {},
   timeoutMs: number = DEFAULT_FETCH_TIMEOUT_MS,
 ): Promise<Response> {
+  const { allowHttp, ...fetchInit } = init
+  assertAllowedTransport(input, { allowHttp })
+
   if (typeof AbortController !== 'function') {
-    return fetch(input, init)
+    return fetch(input, fetchInit)
   }
 
   const controller = new AbortController()
   let timedOut = false
   let callerAborted = false
 
-  const externalSignal = init.signal
+  const externalSignal = fetchInit.signal
   const onExternalAbort = () => {
     callerAborted = true
     controller.abort()
@@ -62,7 +101,7 @@ export async function fetchWithTimeout(
       : undefined
 
   try {
-    return await fetch(input, { ...init, signal: controller.signal })
+    return await fetch(input, { ...fetchInit, signal: controller.signal })
   } catch (err) {
     if (timedOut) {
       throw new Error('Request timed out. The server took too long to respond.')

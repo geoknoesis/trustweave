@@ -34,6 +34,9 @@ vertx45 = "4.5.27"
 # msgpack-core arrives transitively through algosdk -> jackson-dataformat-msgpack; pinned to 0.9.11 for
 # GHSA-cw39-r4h6-8j3x (CVE-2026-21452).
 msgpack = "0.9.11"
+# protobuf-java 3.14.0 arrives transitively through didcommx -> tink; pinned to patched 3.25.x for
+# GHSA-4gg5-vx3j-xwc7, GHSA-735f-pc8j-v9w8, GHSA-g5ww-5jh7-63cx, GHSA-h4h5-3hr4-j3g2, GHSA-wrvw-hg22-4m67.
+protobuf3 = "3.25.9"
 gson = "2.14.0"
 jayway-jsonpath = "3.0.0"
 spring-boot = "4.1.1"

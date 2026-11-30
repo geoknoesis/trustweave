@@ -179,8 +179,13 @@ class DcApiService {
     }
 
     /**
-     * Verifies and optionally decrypts a `dc_api` or `dc_api.jwt` browser response, checking
-     * `expectedOrigins` and `expectedNonce` when present in the decrypted payload.
+     * Verifies and optionally decrypts a `dc_api` or `dc_api.jwt` browser response, failing closed on:
+     * - Plaintext downgrade: when [decryptionKey] is provided, the encrypted `response` JWE field is
+     *   required and unencrypted `vp_token` payloads are rejected.
+     * - Origin omission or mismatch: when [expectedOrigins] is non-empty, `origin` must be present
+     *   and contained in [expectedOrigins].
+     * - Nonce omission or mismatch: when [expectedNonce] is non-null/non-blank, `nonce` must be
+     *   present and equal to [expectedNonce].
      */
     fun verifyOpenId4VpResponse(
         response: DigitalCredentialResponse,
@@ -191,7 +196,7 @@ class DcApiService {
         val payloadObj: JsonObject =
             if (response.data.containsKey("response")) {
                 val jweCompact =
-                    response.data["response"]?.jsonPrimitive?.contentOrNull
+                    (response.data["response"] as? JsonPrimitive)?.takeIf { it.isString }?.content
                         ?: throw IllegalArgumentException("dc_api.jwt response field must be a JWE string")
                 val privKey =
                     decryptionKey
@@ -200,17 +205,26 @@ class DcApiService {
                 jwe.decrypt(ECDHDecrypter(privKey))
                 json.parseToJsonElement(jwe.payload.toString()).jsonObject
             } else {
+                require(decryptionKey == null) {
+                    "Encrypted dc_api.jwt 'response' JWE is required when decryptionKey is provided; plaintext response rejected"
+                }
                 response.data
             }
 
-        val origin = payloadObj["origin"]?.jsonPrimitive?.contentOrNull
-        if (origin != null) {
+        val origin = (payloadObj["origin"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        if (expectedOrigins.isNotEmpty()) {
+            require(!origin.isNullOrBlank()) {
+                "DC-API response is missing required 'origin' field"
+            }
             require(origin in expectedOrigins) {
                 "DC-API response origin '$origin' is not in expectedOrigins $expectedOrigins"
             }
         }
-        val nonce = payloadObj["nonce"]?.jsonPrimitive?.contentOrNull
-        if (expectedNonce != null && nonce != null) {
+        val nonce = (payloadObj["nonce"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        if (!expectedNonce.isNullOrBlank()) {
+            require(!nonce.isNullOrBlank()) {
+                "DC-API response is missing required 'nonce' field"
+            }
             require(nonce == expectedNonce) {
                 "DC-API response nonce mismatch: expected '$expectedNonce', got '$nonce'"
             }

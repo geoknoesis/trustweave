@@ -117,4 +117,178 @@ class DigitalCredentialsApiTest {
         assertEquals("dcapi", decoded[2][0].AsString())
         assertEquals(32, decoded[2][1].GetByteString().size)
     }
+
+    @Test
+    fun `rejects plaintext vp_token downgrade when decryptionKey is provided`() {
+        val expectedOrigins = listOf("https://verifier.example.com")
+        val (_, ephemeralKey) =
+            service.buildOpenId4VpGetRequest(
+                dcqlQuery = buildJsonObject { put("credentials", buildJsonArray {}) },
+                expectedOrigins = expectedOrigins,
+                nonce = "nonce-enc-1",
+                encrypted = true,
+            )
+        assertNotNull(ephemeralKey)
+
+        val plaintextDowngrade =
+            DigitalCredentialResponse(
+                protocol = DcApiProtocols.OPENID4VP_V1_UNSIGNED,
+                data =
+                    buildJsonObject {
+                        put("vp_token", "plaintext-token")
+                        put("nonce", "nonce-enc-1")
+                        put("origin", "https://verifier.example.com")
+                    },
+            )
+
+        assertFailsWith<IllegalArgumentException> {
+            service.verifyOpenId4VpResponse(
+                response = plaintextDowngrade,
+                expectedOrigins = expectedOrigins,
+                expectedNonce = "nonce-enc-1",
+                decryptionKey = ephemeralKey,
+            )
+        }
+    }
+
+    @Test
+    fun `fails closed when origin is omitted and expectedOrigins is non-empty`() {
+        val expectedOrigins = listOf("https://verifier.example.com")
+        val (_, ephemeralKey) =
+            service.buildOpenId4VpGetRequest(
+                dcqlQuery = buildJsonObject { put("credentials", buildJsonArray {}) },
+                expectedOrigins = expectedOrigins,
+                nonce = "nonce-origin-1",
+                encrypted = true,
+            )
+        assertNotNull(ephemeralKey)
+
+        // Encrypted response missing origin
+        val missingOriginEncrypted =
+            service.encryptDcApiJwtResponse(
+                buildJsonObject {
+                    put("vp_token", "token")
+                    put("nonce", "nonce-origin-1")
+                },
+                ephemeralKey.toPublicJWK(),
+            )
+        assertFailsWith<IllegalArgumentException> {
+            service.verifyOpenId4VpResponse(
+                response = missingOriginEncrypted,
+                expectedOrigins = expectedOrigins,
+                expectedNonce = "nonce-origin-1",
+                decryptionKey = ephemeralKey,
+            )
+        }
+
+        // Plaintext response (when decryptionKey is null) missing origin
+        val missingOriginPlaintext =
+            DigitalCredentialResponse(
+                protocol = DcApiProtocols.OPENID4VP_V1_UNSIGNED,
+                data =
+                    buildJsonObject {
+                        put("vp_token", "token")
+                        put("nonce", "nonce-origin-1")
+                    },
+            )
+        assertFailsWith<IllegalArgumentException> {
+            service.verifyOpenId4VpResponse(
+                response = missingOriginPlaintext,
+                expectedOrigins = expectedOrigins,
+                expectedNonce = "nonce-origin-1",
+                decryptionKey = null,
+            )
+        }
+    }
+
+    @Test
+    fun `fails closed when nonce is omitted or mismatched and expectedNonce is provided`() {
+        val expectedOrigins = listOf("https://verifier.example.com")
+        val (_, ephemeralKey) =
+            service.buildOpenId4VpGetRequest(
+                dcqlQuery = buildJsonObject { put("credentials", buildJsonArray {}) },
+                expectedOrigins = expectedOrigins,
+                nonce = "nonce-required-1",
+                encrypted = true,
+            )
+        assertNotNull(ephemeralKey)
+
+        // Missing nonce
+        val missingNonceEncrypted =
+            service.encryptDcApiJwtResponse(
+                buildJsonObject {
+                    put("vp_token", "token")
+                    put("origin", "https://verifier.example.com")
+                },
+                ephemeralKey.toPublicJWK(),
+            )
+        assertFailsWith<IllegalArgumentException> {
+            service.verifyOpenId4VpResponse(
+                response = missingNonceEncrypted,
+                expectedOrigins = expectedOrigins,
+                expectedNonce = "nonce-required-1",
+                decryptionKey = ephemeralKey,
+            )
+        }
+
+        // Blank nonce
+        val blankNonceEncrypted =
+            service.encryptDcApiJwtResponse(
+                buildJsonObject {
+                    put("vp_token", "token")
+                    put("origin", "https://verifier.example.com")
+                    put("nonce", "   ")
+                },
+                ephemeralKey.toPublicJWK(),
+            )
+        assertFailsWith<IllegalArgumentException> {
+            service.verifyOpenId4VpResponse(
+                response = blankNonceEncrypted,
+                expectedOrigins = expectedOrigins,
+                expectedNonce = "nonce-required-1",
+                decryptionKey = ephemeralKey,
+            )
+        }
+
+        // Mismatched nonce
+        val wrongNonceEncrypted =
+            service.encryptDcApiJwtResponse(
+                buildJsonObject {
+                    put("vp_token", "token")
+                    put("origin", "https://verifier.example.com")
+                    put("nonce", "wrong-nonce")
+                },
+                ephemeralKey.toPublicJWK(),
+            )
+        assertFailsWith<IllegalArgumentException> {
+            service.verifyOpenId4VpResponse(
+                response = wrongNonceEncrypted,
+                expectedOrigins = expectedOrigins,
+                expectedNonce = "nonce-required-1",
+                decryptionKey = ephemeralKey,
+            )
+        }
+
+        // Valid plaintext response succeeds when decryptionKey == null and origin + nonce match
+        val validPlaintext =
+            DigitalCredentialResponse(
+                protocol = DcApiProtocols.OPENID4VP_V1_UNSIGNED,
+                data =
+                    buildJsonObject {
+                        put("vp_token", "plain-token")
+                        put("origin", "https://verifier.example.com")
+                        put("nonce", "nonce-required-1")
+                    },
+            )
+        val verified =
+            service.verifyOpenId4VpResponse(
+                response = validPlaintext,
+                expectedOrigins = expectedOrigins,
+                expectedNonce = "nonce-required-1",
+                decryptionKey = null,
+            )
+        assertEquals(JsonPrimitive("plain-token"), verified.vpToken)
+        assertEquals("nonce-required-1", verified.nonce)
+        assertEquals("https://verifier.example.com", verified.origin)
+    }
 }

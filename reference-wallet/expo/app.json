@@ -16,13 +16,12 @@
       "bundleIdentifier": "org.trustweave.referencewallet.expo",
       "infoPlist": {
         "NSAppTransportSecurity": {
-          "NSAllowsArbitraryLoads": true
+          "NSAllowsLocalNetworking": true
         }
       }
     },
     "android": {
       "package": "org.trustweave.referencewallet.expo",
-      "usesCleartextTraffic": true,
       "intentFilters": [
         {
           "action": "VIEW",

@@ -124,4 +124,126 @@ class VcalmRoutesTest {
             assertEquals(HttpStatusCode.OK, resolved.status)
             assertTrue(resolved.bodyAsText().contains(doc.id.value))
         }
+
+    @Test
+    fun `rejects forged Capability-Invocation header without verified token scopes`() =
+        testApplication {
+            val kms = InMemoryKeyManagementService()
+            val didMethod = DidKeyMockMethod(kms)
+            val doc = didMethod.createDid()
+            val resolver =
+                object : DidResolver {
+                    override suspend fun resolve(did: Did): DidResolutionResult = didMethod.resolveDid(did)
+                }
+            val service = CredentialServices.createCredentialService(kms = kms, didResolver = resolver)
+            val authorizer =
+                VcalmAuthorizer.fromTokenScopes(
+                    mapOf("holder-tok" to setOf(VcalmScopes.PARTICIPATE_EXCHANGES)),
+                )
+
+            application {
+                install(ContentNegotiation) { json() }
+                routing {
+                    configureVcalmRoutes(
+                        service = service,
+                        didResolver = resolver,
+                        authorizer = authorizer,
+                    )
+                }
+            }
+
+            // Forged Capability-Invocation header alone must be rejected
+            val forgedCreate =
+                client.post("/workflows") {
+                    header("Capability-Invocation", """zcap id="urn:uuid:forged", action="${VcalmScopes.MANAGE_WORKFLOWS}"""")
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"id":"wf-forged","name":"Forged","type":"issuance"}""")
+                }
+            assertEquals(HttpStatusCode.Forbidden, forgedCreate.status)
+
+            // Forged Capability-Invocation header combined with insufficient Bearer token must be rejected
+            val forgedWithLowPrivToken =
+                client.get("/vc-api/resolve/${doc.id.value}") {
+                    header("Authorization", "Bearer holder-tok")
+                    header("Capability-Invocation", """zcap id="urn:uuid:forged", action="${VcalmScopes.RESOLVE_IDENTIFIERS}"""")
+                }
+            assertEquals(HttpStatusCode.Forbidden, forgedWithLowPrivToken.status)
+        }
+
+    @Test
+    fun `fails closed with 401 Unauthorized when authorizer is null unless allowUnauthenticatedForTesting is true`() =
+        testApplication {
+            val kms = InMemoryKeyManagementService()
+            val didMethod = DidKeyMockMethod(kms)
+            val doc = didMethod.createDid()
+            val resolver =
+                object : DidResolver {
+                    override suspend fun resolve(did: Did): DidResolutionResult = didMethod.resolveDid(did)
+                }
+            val service = CredentialServices.createCredentialService(kms = kms, didResolver = resolver)
+
+            application {
+                install(ContentNegotiation) { json() }
+                routing {
+                    configureVcalmRoutes(
+                        service = service,
+                        didResolver = resolver,
+                        authorizer = null,
+                    )
+                }
+            }
+
+            val createResp =
+                client.post("/workflows") {
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"id":"wf-unauth","name":"Unauth","type":"issuance"}""")
+                }
+            assertEquals(HttpStatusCode.Unauthorized, createResp.status)
+
+            val getWfResp = client.get("/workflows/wf-unauth")
+            assertEquals(HttpStatusCode.Unauthorized, getWfResp.status)
+
+            val resolveResp = client.get("/vc-api/resolve/${doc.id.value}")
+            assertEquals(HttpStatusCode.Unauthorized, resolveResp.status)
+
+            val derefResp = client.get("/vc-api/dereference?didUrl=${doc.id.value}")
+            assertEquals(HttpStatusCode.Unauthorized, derefResp.status)
+
+            val statusResp =
+                client.post("/credentials/status") {
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"credentialStatusId":"s1","statusListId":"l1","statusListIndex":0,"revoked":true}""")
+                }
+            assertEquals(HttpStatusCode.Unauthorized, statusResp.status)
+        }
+
+    @Test
+    fun `allows unauthenticated requests only when allowUnauthenticatedForTesting is explicitly true`() =
+        testApplication {
+            val kms = InMemoryKeyManagementService()
+            val didMethod = DidKeyMockMethod(kms)
+            val resolver =
+                object : DidResolver {
+                    override suspend fun resolve(did: Did): DidResolutionResult = didMethod.resolveDid(did)
+                }
+            val service = CredentialServices.createCredentialService(kms = kms, didResolver = resolver)
+
+            application {
+                install(ContentNegotiation) { json() }
+                routing {
+                    configureVcalmRoutes(
+                        service = service,
+                        authorizer = null,
+                        allowUnauthenticatedForTesting = true,
+                    )
+                }
+            }
+
+            val createResp =
+                client.post("/workflows") {
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"id":"wf-test","name":"Test","type":"issuance"}""")
+                }
+            assertEquals(HttpStatusCode.Created, createResp.status)
+        }
 }

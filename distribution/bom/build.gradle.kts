@@ -100,7 +100,6 @@ dependencies {
         api(project(":credentials:plugins:status-list:server"))
         api(project(":credentials:plugins:anchor"))
         api(project(":credentials:plugins:digital-credentials-api"))
-        api(project(":credentials:plugins:bbs"))
         api(project(":credentials:plugins:render-method"))
         api(project(":credentials:plugins:barcodes"))
         api(project(":credentials:plugins:platforms:entra"))
@@ -167,6 +166,9 @@ dependencies {
 
         // msgpack-core: GHSA-cw39-r4h6-8j3x (CVE-2026-21452)
         api("org.msgpack:msgpack-core:${libs.versions.msgpack.get()}")
+
+        // gson: GHSA-4jrv-ppp4-jm57 (CVE-2022-25647) (transitive via didcommx -> tink)
+        api("com.google.code.gson:gson:${libs.versions.gson.get()}")
     }
 }
 

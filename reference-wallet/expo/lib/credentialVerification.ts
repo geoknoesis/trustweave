@@ -46,6 +46,11 @@ export interface VerifyImportOptions {
   credentialTitle?: string
 }
 
+export interface VerifyImportResult {
+  /** True when the issuer cryptographic signature was verified locally; false for VC-LD JSON. */
+  signatureVerified: boolean
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 
@@ -53,15 +58,20 @@ export function verifyImportedCredential(
   compact: string,
   format: 'vc+jwt' | 'vc+sd-jwt' | 'vc-ld',
   options: VerifyImportOptions = {},
-): void {
+): VerifyImportResult {
   const issuerPolicy = options.issuerPolicy ?? IssuerTrustPolicy.NONE
   if (new TextEncoder().encode(compact).byteLength > MAX_BYTES) {
     throw new Error('Credential exceeds the 1 MiB import limit')
   }
 
   if (format === 'vc-ld') {
-    verifyVcLdImport(compact, issuerPolicy, options.holderDid, options.credentialTitle)
-    return
+    return verifyVcLdImport(
+      compact,
+      issuerPolicy,
+      options.holderDid,
+      options.credentialTitle,
+      options.nowEpochSeconds,
+    )
   }
 
   if (format !== 'vc+jwt' && format !== 'vc+sd-jwt') {
@@ -193,6 +203,8 @@ export function verifyImportedCredential(
   if (format === 'vc+sd-jwt') {
     verifySdJwtDisclosures(compact, payload)
   }
+
+  return { signatureVerified: true }
 }
 
 function verifySdJwtDisclosures(compact: string, payload: Record<string, unknown>): void {
@@ -246,16 +258,34 @@ function verifySdJwtDisclosures(compact: string, payload: Record<string, unknown
   }
 }
 
+function parseVcLdDateEpoch(
+  field: 'validFrom' | 'validUntil' | 'expirationDate',
+  value: unknown,
+): number | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new Error(`Invalid credential ${field} date`)
+  }
+  const ms = Date.parse(value)
+  if (!Number.isFinite(ms)) {
+    throw new Error(`Invalid credential ${field} date`)
+  }
+  return Math.floor(ms / 1000)
+}
+
 /**
  * VC-LD credentials cannot be cryptographically signature-verified locally in this
- * lightweight mobile profile, so we still fail closed on issuer trust and holder binding.
+ * lightweight mobile profile, so we still fail closed on issuer trust, holder binding,
+ * and validity window (`validFrom` / `validUntil` / `expirationDate`), and honestly
+ * report `signatureVerified: false`.
  */
 function verifyVcLdImport(
   rawJson: string,
   issuerPolicy: IssuerTrustPolicy,
   holderDid?: string,
   titleHint?: string,
-): void {
+  nowEpochSeconds?: number,
+): VerifyImportResult {
   let parsed: unknown
   try {
     parsed = JSON.parse(rawJson)
@@ -277,4 +307,28 @@ function verifyVcLdImport(
   if (holderDid && subjectId && subjectId !== holderDid) {
     throw new Error('This credential was issued to a different wallet identity.')
   }
+
+  const now = nowEpochSeconds ?? Math.floor(Date.now() / 1000)
+  const validFrom = parseVcLdDateEpoch('validFrom', parsed.validFrom)
+  const validUntil = parseVcLdDateEpoch('validUntil', parsed.validUntil)
+  const expirationDate = parseVcLdDateEpoch('expirationDate', parsed.expirationDate)
+  const effectiveExpiry =
+    validUntil !== undefined && expirationDate !== undefined
+      ? Math.min(validUntil, expirationDate)
+      : (validUntil ?? expirationDate)
+
+  // Allow standard 60-second clock skew for freshly issued credentials whose
+  // issuer server clock is slightly ahead of the mobile device clock.
+  const VC_LD_CLOCK_SKEW_SECONDS = 60
+  if (effectiveExpiry !== undefined && effectiveExpiry <= now) {
+    throw new Error('This credential has expired.')
+  }
+  if (validFrom !== undefined && validFrom > now + VC_LD_CLOCK_SKEW_SECONDS) {
+    throw new Error('This credential is not valid yet.')
+  }
+  if (validFrom !== undefined && effectiveExpiry !== undefined && validFrom >= effectiveExpiry) {
+    throw new Error('Inconsistent credential validity interval')
+  }
+
+  return { signatureVerified: false }
 }

@@ -439,3 +439,36 @@ export function analyzeVerifierIdentity(
     isInsecureTransport,
   }
 }
+
+export interface PresentationShareGuard {
+  blocked: boolean
+  reason: 'host_mismatch' | 'insecure_transport' | null
+  message: string | null
+}
+
+/**
+ * Determine whether sharing a presentation must be blocked for security reasons.
+ * Blocks OpenID4VP `client_id` vs `response_uri` host mismatch and unencrypted `http://`
+ * destinations unless `developerMode` is explicitly enabled for local testing.
+ */
+export function evaluatePresentationShareGuard(
+  identity: VerifierIdentityAssessment,
+  options: { developerMode?: boolean } = {},
+): PresentationShareGuard {
+  if (identity.hostMismatch && !options.developerMode) {
+    return {
+      blocked: true,
+      reason: 'host_mismatch',
+      message: `Verifier client_id (${identity.clientIdHost}) does not match response_uri (${identity.destinationHost}). Sharing is blocked unless Developer Mode is enabled for local testing.`,
+    }
+  }
+  if (identity.isInsecureTransport && !options.developerMode) {
+    return {
+      blocked: true,
+      reason: 'insecure_transport',
+      message:
+        'Unencrypted http:// links are blocked. Enable Developer Mode in Settings only for local testing.',
+    }
+  }
+  return { blocked: false, reason: null, message: null }
+}

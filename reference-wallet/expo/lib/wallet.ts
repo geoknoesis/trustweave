@@ -6,6 +6,15 @@
  *  - Credential-only backup export & verified restore (NEVER exports private keys)
  */
 import {
+  assertValidBackupPassphrase,
+  decryptBackupWithPassphrase,
+  ENCRYPTED_BACKUP_SCHEMA,
+  encryptBackupWithPassphrase,
+  inspectBackupFormat,
+  LEGACY_PLAINTEXT_BACKUP_SCHEMA,
+  MIN_BACKUP_PASSPHRASE_LENGTH,
+} from './atRestCrypto'
+import {
   generateEd25519KeyPair,
   publicKeyToDidKey,
   signJws,
@@ -183,26 +192,18 @@ async function persistVerifiedCredential(
   })
 
   // Fail-closed verification: signature, issuer trust, holder binding, validity window, SD-JWT digests.
-  verifyImportedCredential(credential, format, {
+  const verification = verifyImportedCredential(credential, format, {
     issuerPolicy: policy,
     holderDid,
     credentialTitle: meta.preview.title,
   })
 
-  const trustSource: IssuerTrustSource =
-    format === 'vc-ld'
-      ? resolveIssuerTrustSource(meta.issuerDid, {
-          configured,
-          backend,
-          accepted,
-          confirmedIssuer: options.confirmedIssuer,
-        })
-      : resolveIssuerTrustSource(meta.issuerDid, {
-          configured,
-          backend,
-          accepted,
-          confirmedIssuer: options.confirmedIssuer,
-        })
+  const trustSource: IssuerTrustSource = resolveIssuerTrustSource(meta.issuerDid, {
+    configured,
+    backend,
+    accepted,
+    confirmedIssuer: options.confirmedIssuer,
+  })
 
   const cred: StoredCredential = {
     id: ExpoCrypto.randomUUID(),
@@ -212,6 +213,7 @@ async function persistVerifiedCredential(
     issuerDid: meta.issuerDid,
     issuerName: options.issuerName,
     trustSource,
+    signatureVerified: verification.signatureVerified,
     subjectDid: meta.subjectDid,
     type: meta.types,
     preview: meta.preview,
@@ -487,13 +489,18 @@ export interface CredentialBackupPayload {
   }>
 }
 
-/** Export credential data ONLY (no private key material). */
+/**
+ * Export passphrase-encrypted credential data ONLY (PBKDF2-HMAC-SHA256 + AES-256-GCM;
+ * no private key material). Requires a passphrase of at least 8 characters.
+ */
 export async function exportCredentialBackup(
+  passphrase: string,
   options: { recordActivity?: boolean } = {},
 ): Promise<string> {
+  assertValidBackupPassphrase(passphrase)
   const state = await bootstrap()
   const payload: CredentialBackupPayload = {
-    schema: 'trustweave-credential-backup-v1',
+    schema: LEGACY_PLAINTEXT_BACKUP_SCHEMA,
     exportedAt: new Date().toISOString(),
     holderDid: state.holder.did,
     containsPrivateKeys: false,
@@ -504,39 +511,68 @@ export async function exportCredentialBackup(
       issuerName: c.issuerName,
     })),
   }
+  const encrypted = await encryptBackupWithPassphrase(JSON.stringify(payload), passphrase)
   if (options.recordActivity !== false) {
     await recordWalletActivity({
       kind: 'backup',
-      title: 'Exported credential backup',
-      subtitle: `${payload.credentials.length} credential${payload.credentials.length === 1 ? '' : 's'} (no private keys included)`,
+      title: 'Exported encrypted credential backup',
+      subtitle: `${payload.credentials.length} credential${payload.credentials.length === 1 ? '' : 's'} (encrypted, no private keys)`,
       status: 'success',
     })
   }
-  return JSON.stringify(payload, null, 2)
+  return encrypted
 }
 
 export interface RestoreBackupResult {
   restored: number
   skipped: number
   untrustedIssuers: string[]
+  /** True when the backup used the legacy unencrypted JSON format rather than `trustweave-backup-encrypted-v1`. */
+  wasLegacyUnencrypted: boolean
 }
 
 /**
- * Restore credentials from a credential-only backup.
+ * Restore credentials from a passphrase-encrypted (`trustweave-backup-encrypted-v1`)
+ * or legacy unencrypted (`trustweave-credential-backup-v1`) credential-only backup.
  * Enforces matching holder identity + full fail-closed cryptographic & issuer trust verification.
  */
 export async function restoreCredentialBackup(
   rawJson: string,
+  passphrase?: string,
   options: StoreTrustOptions = {},
 ): Promise<RestoreBackupResult> {
   const state = await bootstrap()
-  let parsed: Partial<CredentialBackupPayload>
+  let rawEnvelope: { schema?: unknown }
   try {
-    parsed = JSON.parse(rawJson) as Partial<CredentialBackupPayload>
+    rawEnvelope = JSON.parse(rawJson) as { schema?: unknown }
   } catch {
     throw new Error('Backup text is not valid JSON.')
   }
-  if (parsed.schema !== 'trustweave-credential-backup-v1' || !Array.isArray(parsed.credentials)) {
+
+  let parsed: Partial<CredentialBackupPayload>
+  let wasLegacyUnencrypted = false
+  if (rawEnvelope && typeof rawEnvelope === 'object' && rawEnvelope.schema === ENCRYPTED_BACKUP_SCHEMA) {
+    if (!passphrase) {
+      throw new Error('This backup is encrypted. Enter your backup passphrase to restore it.')
+    }
+    const decrypted = await decryptBackupWithPassphrase(rawJson, passphrase)
+    try {
+      parsed = JSON.parse(decrypted) as Partial<CredentialBackupPayload>
+    } catch {
+      throw new Error('Decrypted backup payload is malformed.')
+    }
+  } else if (
+    rawEnvelope &&
+    typeof rawEnvelope === 'object' &&
+    rawEnvelope.schema === LEGACY_PLAINTEXT_BACKUP_SCHEMA
+  ) {
+    parsed = rawEnvelope as Partial<CredentialBackupPayload>
+    wasLegacyUnencrypted = true
+  } else {
+    throw new Error('Unrecognized backup format.')
+  }
+
+  if (parsed.schema !== LEGACY_PLAINTEXT_BACKUP_SCHEMA || !Array.isArray(parsed.credentials)) {
     throw new Error('Unrecognized backup format.')
   }
   if (parsed.holderDid && parsed.holderDid !== state.holder.did) {
@@ -573,7 +609,7 @@ export async function restoreCredentialBackup(
     })
   }
 
-  return { restored, skipped, untrustedIssuers: [...untrustedIssuers] }
+  return { restored, skipped, untrustedIssuers: [...untrustedIssuers], wasLegacyUnencrypted }
 }
 
 // ----- meta extraction -----
@@ -624,5 +660,5 @@ function extractVcLdMeta(rawJson: string): Meta {
   return { issuerDid, subjectDid, types, preview: { title, subtitle } }
 }
 
-export { UntrustedIssuerError }
+export { inspectBackupFormat, MIN_BACKUP_PASSPHRASE_LENGTH, UntrustedIssuerError }
 export type { ActivityEntry, ActivityKind, HolderIdentity, StoredCredential, WalletPreferences }

@@ -1,17 +1,24 @@
 package org.trustweave.webvhdid
 
 import kotlinx.coroutines.runBlocking
+import okhttp3.Dns
+import org.trustweave.did.base.ResolutionGuardedDns
 import org.trustweave.did.didCreationOptions
 import org.trustweave.did.model.DidService
 import org.trustweave.did.model.ServiceEndpoint
 import org.trustweave.did.resolution.ResolutionOptions
 import org.trustweave.did.resolver.DidResolutionResult
 import org.trustweave.testkit.kms.InMemoryKeyManagementService
+import java.io.ByteArrayInputStream
+import java.net.InetAddress
+import java.net.Proxy
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class WebVhDidMethodTest {
@@ -130,5 +137,121 @@ class WebVhDidMethodTest {
         val nested = WebVhLogVerifier.parseDid("did:webvh:zScid123:example.com%3A8443:org:alice")
         assertNotNull(nested)
         assertEquals("https://example.com:8443/org/alice/did.jsonl", nested.logUrl())
+
+        // Non-HTTPS schemes must be rejected unless allowHttpForTesting = true
+        assertFailsWith<IllegalArgumentException> { root.logUrl("http") }
+        assertFailsWith<IllegalArgumentException> { root.logUrl("file") }
+        assertFailsWith<IllegalArgumentException> { root.witnessUrl("http") }
+        assertEquals("http://example.com/.well-known/did.jsonl", root.logUrl("http", allowHttpForTesting = true))
     }
+
+    @Test
+    fun `rejects IP literals, path traversal, double-encoding, and malformed webvh DIDs`() {
+        val rejectedDids =
+            listOf(
+                // IP literals (IPv4, metadata, private, decimal, hex, IPv6)
+                "did:webvh:zScid123:127.0.0.1",
+                "did:webvh:zScid123:169.254.169.254",
+                "did:webvh:zScid123:10.0.0.1",
+                "did:webvh:zScid123:0.0.0.0",
+                "did:webvh:zScid123:2130706433",
+                "did:webvh:zScid123:0x7f000001",
+                "did:webvh:zScid123:[::1]",
+                "did:webvh:zScid123:%5B::1%5D",
+                // Path traversal & dot-segments (literal and percent-encoded)
+                "did:webvh:zScid123:example.com:..",
+                "did:webvh:zScid123:example.com:users:..:admin",
+                "did:webvh:zScid123:example.com:.",
+                "did:webvh:zScid123:example.com:%2e%2e",
+                "did:webvh:zScid123:example.com:users:%2E%2E:secret",
+                // Double-percent encoding
+                "did:webvh:zScid123:example.com:%252e%252e",
+                "did:webvh:zScid123:example.com%253A8443",
+                // Forbidden URL metacharacters (@, ?, #, /, \, whitespace)
+                "did:webvh:zScid123:user%40evil.com",
+                "did:webvh:zScid123:example.com:user@evil",
+                "did:webvh:zScid123:example.com%3Fquery=1",
+                "did:webvh:zScid123:example.com:path?foo=bar",
+                "did:webvh:zScid123:example.com:path#frag",
+                "did:webvh:zScid123:example.com:path%2Fescape",
+                "did:webvh:zScid123:example.com:path%5Cescape",
+                "did:webvh:zScid123:example.com:has space",
+                // Invalid hostnames & ports & empty segments
+                "did:webvh:zScid123:-bad.example.com",
+                "did:webvh:zScid123:bad..example.com",
+                "did:webvh:zScid123:example.com%3A99999",
+                "did:webvh:zScid123:example.com%3A0",
+                "did:webvh:zScid123:example.com:",
+                "did:webvh:zScid123::example.com",
+            )
+        for (bad in rejectedDids) {
+            assertNull(WebVhLogVerifier.parseDid(bad), "Expected malformed did:webvh to be rejected: $bad")
+        }
+    }
+
+    @Test
+    fun `DefaultHttpWebVhLogFetcher enforces SSRF protection, disables redirects and proxies, and caps body size`() =
+        runBlocking<Unit> {
+            val fetcher = DefaultHttpWebVhLogFetcher()
+
+            // Verify OkHttpClient hardening invariants
+            assertFalse(fetcher.client.followRedirects)
+            assertFalse(fetcher.client.followSslRedirects)
+            assertEquals(Proxy.NO_PROXY, fetcher.client.proxy)
+            assertIs<ResolutionGuardedDns>(fetcher.client.dns)
+
+            // Non-HTTPS URL rejected by default
+            assertFailsWith<IllegalArgumentException> {
+                fetcher.fetchLog("http://example.com/.well-known/did.jsonl")
+            }
+
+            // Userinfo URL rejected
+            assertFailsWith<IllegalArgumentException> {
+                fetcher.fetchLog("https://user:pass@example.com/.well-known/did.jsonl")
+            }
+
+            // Private / loopback / metadata / ULA / unspecified IP literals rejected before connecting
+            val blockedUrls =
+                listOf(
+                    "https://127.0.0.1/.well-known/did.jsonl",
+                    "https://10.0.0.1/.well-known/did.jsonl",
+                    "https://172.16.0.1/.well-known/did.jsonl",
+                    "https://192.168.1.1/.well-known/did.jsonl",
+                    "https://169.254.169.254/latest/meta-data/",
+                    "https://0.0.0.0/.well-known/did.jsonl",
+                    "https://[::1]/.well-known/did.jsonl",
+                    "https://[fc00::1]/.well-known/did.jsonl",
+                    "https://[fe80::1]/.well-known/did.jsonl",
+                )
+            for (url in blockedUrls) {
+                val ex =
+                    assertFailsWith<IllegalArgumentException>("Expected SSRF guard to block $url") {
+                        fetcher.fetchLog(url)
+                    }
+                assertTrue(ex.message!!.contains("SSRF guard", ignoreCase = true), "Unexpected message for $url: ${ex.message}")
+            }
+
+            // DNS-pinned rejection when a public-looking domain resolves to a private IP
+            val poisonedDns =
+                object : Dns {
+                    override fun lookup(hostname: String): List<InetAddress> =
+                        listOf(InetAddress.getByAddress(byteArrayOf(169.toByte(), 254.toByte(), 169.toByte(), 254.toByte())))
+                }
+            val pinnedFetcher = DefaultHttpWebVhLogFetcher(dns = poisonedDns)
+            val dnsEx =
+                assertFailsWith<IllegalArgumentException> {
+                    pinnedFetcher.fetchLog("https://attacker.example/.well-known/did.jsonl")
+                }
+            assertTrue(dnsEx.message!!.contains("SSRF guard", ignoreCase = true))
+
+            // Bounded body reader accepts <= 2 MiB and rejects > 2 MiB
+            val cap = DefaultHttpWebVhLogFetcher.DEFAULT_MAX_RESPONSE_BYTES
+            assertEquals(2 * 1024 * 1024, cap)
+            val exactBytes = ByteArray(1024) { 'a'.code.toByte() }
+            assertEquals(1024, DefaultHttpWebVhLogFetcher.readCapped(ByteArrayInputStream(exactBytes), 1024).size)
+            val oversized = ByteArray(1025) { 'a'.code.toByte() }
+            assertFailsWith<IllegalStateException> {
+                DefaultHttpWebVhLogFetcher.readCapped(ByteArrayInputStream(oversized), 1024)
+            }
+        }
 }

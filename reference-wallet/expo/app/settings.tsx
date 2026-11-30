@@ -30,6 +30,8 @@ import {
   bootstrap,
   exportCredentialBackup,
   getPreferences,
+  inspectBackupFormat,
+  MIN_BACKUP_PASSPHRASE_LENGTH,
   recordWalletActivity,
   removeAcceptedIssuer,
   resetWallet,
@@ -52,8 +54,12 @@ export default function SettingsScreen() {
   const [biometricLabel, setBiometricLabel] = useState('Biometric confirmation')
   const [issuers, setIssuers] = useState<Array<{ did: string; source: 'configured' | 'accepted' }>>([])
   const [showIdentityQr, setShowIdentityQr] = useState(false)
+  const [showExportBox, setShowExportBox] = useState(false)
+  const [exportPassphrase, setExportPassphrase] = useState('')
+  const [exportPassphraseConfirm, setExportPassphraseConfirm] = useState('')
   const [showRestoreBox, setShowRestoreBox] = useState(false)
   const [restoreText, setRestoreText] = useState('')
+  const [restorePassphrase, setRestorePassphrase] = useState('')
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [pendingIssuer, setPendingIssuer] = useState<{
@@ -113,11 +119,24 @@ export default function SettingsScreen() {
     )
 
   const handleExportBackup = async () => {
+    if (exportPassphrase.length < MIN_BACKUP_PASSPHRASE_LENGTH) {
+      Alert.alert(
+        'Passphrase too short',
+        `Choose a passphrase with at least ${MIN_BACKUP_PASSPHRASE_LENGTH} characters to encrypt your backup.`,
+      )
+      return
+    }
+    if (exportPassphrase !== exportPassphraseConfirm) {
+      Alert.alert('Passphrases do not match', 'Enter the same passphrase in both fields before exporting.')
+      return
+    }
+    setBusy(true)
+    setNotice(null)
     try {
-      const json = await exportCredentialBackup({ recordActivity: false })
+      const encryptedJson = await exportCredentialBackup(exportPassphrase, { recordActivity: false })
       const shareResult = await Share.share({
-        title: 'TrustWeave Credential Backup',
-        message: json,
+        title: 'TrustWeave Encrypted Credential Backup',
+        message: encryptedJson,
       })
       if (shareResult.action === Share.dismissedAction) {
         return
@@ -125,14 +144,21 @@ export default function SettingsScreen() {
       const credCount = state?.credentials.length ?? 0
       await recordWalletActivity({
         kind: 'backup',
-        title: 'Exported credential backup',
-        subtitle: `${credCount} credential${credCount === 1 ? '' : 's'} (no private keys included)`,
+        title: 'Exported encrypted credential backup',
+        subtitle: `${credCount} credential${credCount === 1 ? '' : 's'} (encrypted, no private keys)`,
         status: 'success',
       })
-      setNotice('Credential backup exported. Remember: private keys are never included in backups.')
+      setExportPassphrase('')
+      setExportPassphraseConfirm('')
+      setShowExportBox(false)
+      setNotice(
+        'Encrypted credential backup exported. Keep your passphrase safe — private keys are never included.',
+      )
     } catch (e) {
       const err = mapUserFriendlyError(e, 'Export failed')
       Alert.alert(err.title, `${err.message}\n\n${err.nextStep}`)
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -147,31 +173,47 @@ export default function SettingsScreen() {
     }
   }
 
-  const finishRestore = async (restored: number, skipped: number) => {
+  const finishRestore = async (restored: number, skipped: number, wasLegacyUnencrypted: boolean) => {
     setRestoreText('')
+    setRestorePassphrase('')
     setShowRestoreBox(false)
+    const legacySuffix = wasLegacyUnencrypted
+      ? ' Restored from a legacy unencrypted backup — consider exporting an encrypted backup.'
+      : ''
     setNotice(
-      `Restored ${restored} credential${restored === 1 ? '' : 's'}${skipped > 0 ? ` (${skipped} skipped)` : ''}.`,
+      `Restored ${restored} credential${restored === 1 ? '' : 's'}${skipped > 0 ? ` (${skipped} skipped)` : ''}.${legacySuffix}`,
     )
     await refresh()
   }
 
   const runRestore = async (confirmedIssuer?: string, declinedIssuers: Set<string> = new Set()) => {
+    const detectedFormat = inspectBackupFormat(restoreText)
+    if (detectedFormat === 'encrypted' && !restorePassphrase) {
+      Alert.alert(
+        'Passphrase required',
+        'This backup is encrypted. Enter the passphrase you used when exporting it.',
+      )
+      return
+    }
     setBusy(true)
     setNotice(null)
     try {
       const backendIssuers = await fetchBackendIssuers()
-      const res = await restoreCredentialBackup(restoreText, {
-        backendIssuers,
-        confirmedIssuer: confirmedIssuer ?? null,
-      })
+      const res = await restoreCredentialBackup(
+        restoreText,
+        detectedFormat === 'encrypted' ? restorePassphrase : undefined,
+        {
+          backendIssuers,
+          confirmedIssuer: confirmedIssuer ?? null,
+        },
+      )
       const remainingUntrusted = res.untrustedIssuers.filter((did) => !declinedIssuers.has(did))
       if (remainingUntrusted.length > 0) {
         const promptNextIssuer = (queue: string[], declinedSoFar: Set<string>) => {
           const [nextDid, ...rest] = queue
           if (!nextDid) {
             setPendingIssuer(null)
-            void finishRestore(res.restored, res.skipped)
+            void finishRestore(res.restored, res.skipped, res.wasLegacyUnencrypted)
             return
           }
           setPendingIssuer({
@@ -190,7 +232,7 @@ export default function SettingsScreen() {
         promptNextIssuer(remainingUntrusted, declinedIssuers)
         return
       }
-      await finishRestore(res.restored, res.skipped)
+      await finishRestore(res.restored, res.skipped, res.wasLegacyUnencrypted)
     } catch (e) {
       const err = mapUserFriendlyError(e, 'Restore failed')
       Alert.alert(err.title, `${err.message}\n\n${err.nextStep}`)
@@ -283,6 +325,17 @@ export default function SettingsScreen() {
     )
   }
 
+  const detectedRestoreFormat = inspectBackupFormat(restoreText)
+  const exportPassphraseValid =
+    exportPassphrase.length >= MIN_BACKUP_PASSPHRASE_LENGTH &&
+    exportPassphrase === exportPassphraseConfirm
+  const exportPassphraseMismatch =
+    exportPassphraseConfirm.length > 0 && exportPassphrase !== exportPassphraseConfirm
+  const canSubmitRestore =
+    Boolean(restoreText.trim()) &&
+    !busy &&
+    (detectedRestoreFormat !== 'encrypted' || restorePassphrase.length > 0)
+
   return (
     <>
       <KeyboardAvoidingView
@@ -331,11 +384,11 @@ export default function SettingsScreen() {
             <Ionicons name="key-outline" size={20} color={t.primary} />
             <View style={{ flex: 1, gap: 3 }}>
               <Text style={[s.rowTitle, { color: t.text }]}>
-                Encrypted on-device key (software signing)
+                Encrypted on-device key & storage
               </Text>
               <Text style={[s.rowSub, { color: t.textMuted }]}>
-                Your signing key is stored encrypted by your device (Keychain / EncryptedSharedPreferences) and
-                loaded in memory to sign. Hardware-isolated signing is not active in this Expo build.
+                Your signing key and AES-256-GCM storage key live in Keychain / EncryptedSharedPreferences,
+                encrypting saved credentials and activity at rest. Hardware-isolated signing is not active in this Expo build.
               </Text>
             </View>
           </View>
@@ -389,25 +442,90 @@ export default function SettingsScreen() {
         </Text>
         <View style={[s.card, { backgroundColor: t.surface, borderColor: t.border }]}>
           <Text style={[s.rowSub, { color: t.textMuted }]}>
-            Backups contain credential records only — never your private signing key. If you lose this phone,
-            create a new wallet and ask issuers to reissue your credentials.
+            Backups are encrypted with your passphrase (AES-256-GCM) and contain credential records only —
+            never your private signing key. If you lose this phone, create a new wallet and ask issuers to
+            reissue your credentials.
           </Text>
           <View style={s.btnRow}>
             <TouchableOpacity
               style={[s.outlineBtn, { borderColor: t.primary, flex: 1 }]}
-              onPress={handleExportBackup}
+              onPress={() => {
+                setShowExportBox((v) => !v)
+                setShowRestoreBox(false)
+              }}
               accessibilityRole="button"
             >
               <Text style={[s.outlineBtnText, { color: t.primary }]}>Export backup</Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={[s.outlineBtn, { borderColor: t.border, flex: 1 }]}
-              onPress={() => setShowRestoreBox((v) => !v)}
+              onPress={() => {
+                setShowRestoreBox((v) => !v)
+                setShowExportBox(false)
+              }}
               accessibilityRole="button"
             >
               <Text style={[s.outlineBtnText, { color: t.text }]}>Restore backup</Text>
             </TouchableOpacity>
           </View>
+          {showExportBox ? (
+            <View style={{ gap: 8, marginTop: 4 }}>
+              <Text style={[s.rowSub, { color: t.textMuted }]}>
+                Set a passphrase ({MIN_BACKUP_PASSPHRASE_LENGTH}+ characters) to encrypt this backup before
+                sharing. You will need it to restore.
+              </Text>
+              <TextInput
+                style={[
+                  s.passphraseInput,
+                  { backgroundColor: t.surfaceElevated, borderColor: t.border, color: t.text },
+                ]}
+                value={exportPassphrase}
+                onChangeText={setExportPassphrase}
+                placeholder={`Passphrase (${MIN_BACKUP_PASSPHRASE_LENGTH}+ characters)`}
+                placeholderTextColor={t.textMuted}
+                secureTextEntry
+                autoCapitalize="none"
+                autoCorrect={false}
+                accessibilityLabel="Backup encryption passphrase"
+              />
+              <TextInput
+                style={[
+                  s.passphraseInput,
+                  { backgroundColor: t.surfaceElevated, borderColor: t.border, color: t.text },
+                ]}
+                value={exportPassphraseConfirm}
+                onChangeText={setExportPassphraseConfirm}
+                placeholder="Confirm passphrase"
+                placeholderTextColor={t.textMuted}
+                secureTextEntry
+                autoCapitalize="none"
+                autoCorrect={false}
+                accessibilityLabel="Confirm backup encryption passphrase"
+              />
+              {exportPassphraseMismatch ? (
+                <Text style={[s.inlineHint, { color: t.danger }]}>Passphrases do not match.</Text>
+              ) : exportPassphrase.length > 0 && exportPassphrase.length < MIN_BACKUP_PASSPHRASE_LENGTH ? (
+                <Text style={[s.inlineHint, { color: t.textMuted }]}>
+                  {MIN_BACKUP_PASSPHRASE_LENGTH - exportPassphrase.length} more character
+                  {MIN_BACKUP_PASSPHRASE_LENGTH - exportPassphrase.length === 1 ? '' : 's'} required.
+                </Text>
+              ) : null}
+              <TouchableOpacity
+                style={[
+                  s.primaryBtn,
+                  { backgroundColor: t.primary },
+                  (!exportPassphraseValid || busy) && s.disabled,
+                ]}
+                disabled={!exportPassphraseValid || busy}
+                onPress={() => void handleExportBackup()}
+                accessibilityRole="button"
+              >
+                <Text style={[s.primaryBtnText, { color: t.onPrimary }]}>
+                  {busy ? 'Encrypting…' : 'Encrypt & export'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
           {showRestoreBox ? (
             <View style={{ gap: 8, marginTop: 4 }}>
               {clipboardReadable ? (
@@ -428,19 +546,62 @@ export default function SettingsScreen() {
                 ]}
                 value={restoreText}
                 onChangeText={setRestoreText}
-                placeholder="Paste credential backup JSON…"
+                placeholder="Paste encrypted or legacy backup JSON…"
                 placeholderTextColor={t.textMuted}
                 accessibilityLabel="Credential backup JSON"
                 multiline
               />
+              {detectedRestoreFormat === 'encrypted' ? (
+                <>
+                  <View
+                    style={[s.backupStatusBanner, { backgroundColor: t.infoBg, borderColor: t.primary }]}
+                  >
+                    <Ionicons name="lock-closed-outline" size={16} color={t.primary} />
+                    <Text style={[s.backupStatusText, { color: t.text }]}>
+                      Encrypted backup detected. Enter your passphrase to decrypt and restore.
+                    </Text>
+                  </View>
+                  <TextInput
+                    style={[
+                      s.passphraseInput,
+                      { backgroundColor: t.surfaceElevated, borderColor: t.border, color: t.text },
+                    ]}
+                    value={restorePassphrase}
+                    onChangeText={setRestorePassphrase}
+                    placeholder="Enter backup passphrase"
+                    placeholderTextColor={t.textMuted}
+                    secureTextEntry
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    accessibilityLabel="Backup decryption passphrase"
+                  />
+                </>
+              ) : detectedRestoreFormat === 'legacy-plaintext' ? (
+                <View
+                  style={[s.backupStatusBanner, { backgroundColor: t.warningBg, borderColor: t.warning }]}
+                  accessibilityRole="alert"
+                >
+                  <Ionicons name="warning-outline" size={16} color={t.warning} />
+                  <Text style={[s.backupStatusText, { color: t.text }]}>
+                    Legacy unencrypted backup detected. This older format is not passphrase-protected —
+                    consider exporting a new encrypted backup after restoring.
+                  </Text>
+                </View>
+              ) : null}
               <TouchableOpacity
-                style={[s.primaryBtn, { backgroundColor: t.primary }, (!restoreText.trim() || busy) && s.disabled]}
-                disabled={!restoreText.trim() || busy}
+                style={[s.primaryBtn, { backgroundColor: t.primary }, !canSubmitRestore && s.disabled]}
+                disabled={!canSubmitRestore}
                 onPress={() => void runRestore()}
                 accessibilityRole="button"
               >
                 <Text style={[s.primaryBtnText, { color: t.onPrimary }]}>
-                  {busy ? 'Restoring…' : 'Verify & restore'}
+                  {busy
+                    ? detectedRestoreFormat === 'encrypted'
+                      ? 'Decrypting & restoring…'
+                      : 'Restoring…'
+                    : detectedRestoreFormat === 'encrypted'
+                      ? 'Decrypt & restore'
+                      : 'Verify & restore'}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -480,7 +641,7 @@ export default function SettingsScreen() {
             <View style={{ flex: 1, gap: 2 }}>
               <Text style={[s.rowTitle, { color: t.text }]}>Developer mode</Text>
               <Text style={[s.rowSub, { color: t.textMuted }]}>
-                Show local demo server URL and quick demo tools.
+                Allow local http:// testing links, host-mismatch overrides, and quick demo tools.
               </Text>
             </View>
             <Switch
@@ -604,6 +765,24 @@ const s = StyleSheet.create({
     fontSize: 11,
     textAlignVertical: 'top',
   },
+  passphraseInput: {
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    minHeight: 44,
+    fontSize: 14,
+  },
+  inlineHint: { fontSize: 12, lineHeight: 16 },
+  backupStatusBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    padding: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  backupStatusText: { flex: 1, fontSize: 12, lineHeight: 17 },
   collapseRow: {
     flexDirection: 'row',
     alignItems: 'center',

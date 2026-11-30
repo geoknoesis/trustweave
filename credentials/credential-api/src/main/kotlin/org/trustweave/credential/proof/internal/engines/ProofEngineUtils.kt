@@ -33,7 +33,6 @@ import org.trustweave.kms.util.EcdsaSignatureCodec
 import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.PublicKey
-import java.security.Security
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
 import org.bouncycastle.jce.spec.ECPublicKeySpec as BcECPublicKeySpec
@@ -635,11 +634,6 @@ internal object ProofEngineUtils {
         }
 
         return try {
-            // Ensure BouncyCastle provider is registered
-            if (Security.getProvider("BC") == null) {
-                Security.addProvider(BouncyCastleProvider())
-            }
-
             // Create Ed25519 public key parameters from raw bytes
             val publicKeyParams = Ed25519PublicKeyParameters(rawKeyBytes, 0)
 
@@ -653,7 +647,7 @@ internal object ProofEngineUtils {
             val derEncoded = subjectPublicKeyInfo.encoded
 
             // Use KeyFactory with X509EncodedKeySpec (which expects SubjectPublicKeyInfo format)
-            val keyFactory = KeyFactory.getInstance("Ed25519", "BC")
+            val keyFactory = KeyFactory.getInstance("Ed25519", bcProvider)
             val keySpec = X509EncodedKeySpec(derEncoded)
             keyFactory.generatePublic(keySpec)
         } catch (e: Exception) {
@@ -661,24 +655,6 @@ internal object ProofEngineUtils {
             null
         }
     }
-
-    /**
-     * Verify an EdDSA (Ed25519) JWS signature using the Java Security API.
-     *
-     * Verifies the JWS signing input (`BASE64URL(header) || '.' || BASE64URL(payload)`)
-     * against the signature using the public key extracted from [verificationMethod].
-     *
-     * This intentionally avoids Nimbus' `Ed25519Verifier`, which requires the OPTIONAL
-     * `com.google.crypto.tink` dependency at runtime — not declared by this module — and
-     * would otherwise throw [NoClassDefFoundError] during verification.
-     *
-     * Fail-closed: any error (wrong `alg` header, unsupported key, malformed signature)
-     * yields `false`.
-     *
-     * @param signedJwt The parsed signed JWT
-     * @param verificationMethod The verification method holding the Ed25519 public key
-     * @return true if the signature is valid, false otherwise
-     */
 
     /**
      * Extracted cryptographic key along with its normalized algorithm identifier
@@ -709,7 +685,6 @@ internal object ProofEngineUtils {
      */
     fun extractAnyPublicKeyFromJwk(jwkMap: Map<String, Any?>): ExtractedPublicKey? {
         return try {
-            ensureBcProvider()
             val kty = jwkMap["kty"] as? String ?: return null
             when (kty) {
                 "OKP" -> {
@@ -736,7 +711,7 @@ internal object ProofEngineUtils {
                     val y = java.math.BigInteger(1, Base64.getUrlDecoder().decode(yStr))
                     val spec = ECNamedCurveTable.getParameterSpec(bcCurveName) ?: return null
                     val point = spec.curve.createPoint(x, y)
-                    val keyFactory = KeyFactory.getInstance("EC", "BC")
+                    val keyFactory = KeyFactory.getInstance("EC", bcProvider)
                     val pk = keyFactory.generatePublic(BcECPublicKeySpec(point, spec))
                     ExtractedPublicKey(pk, crv)
                 }
@@ -761,7 +736,6 @@ internal object ProofEngineUtils {
      */
     fun extractAnyPublicKeyFromMultibase(multibase: String): ExtractedPublicKey? {
         return try {
-            ensureBcProvider()
             val decoded =
                 try {
                     MultikeyCodec.decodePublicKey(multibase)
@@ -806,7 +780,7 @@ internal object ProofEngineUtils {
         try {
             val spec = ECNamedCurveTable.getParameterSpec(bcCurveName) ?: return null
             val point = spec.curve.decodePoint(compressed)
-            val keyFactory = KeyFactory.getInstance("EC", "BC")
+            val keyFactory = KeyFactory.getInstance("EC", bcProvider)
             val pk = keyFactory.generatePublic(BcECPublicKeySpec(point, spec))
             ExtractedPublicKey(pk, algorithmLabel)
         } catch (e: Exception) {
@@ -822,7 +796,7 @@ internal object ProofEngineUtils {
         try {
             val oid = org.bouncycastle.asn1.ASN1ObjectIdentifier(oidString)
             val spki = SubjectPublicKeyInfo(AlgorithmIdentifier(oid), DERBitString(rawPublicKey))
-            val keyFactory = KeyFactory.getInstance("ML-DSA", "BC")
+            val keyFactory = KeyFactory.getInstance("ML-DSA", bcProvider)
             val pk = keyFactory.generatePublic(X509EncodedKeySpec(spki.encoded))
             ExtractedPublicKey(pk, algorithmLabel)
         } catch (e: Exception) {
@@ -830,11 +804,11 @@ internal object ProofEngineUtils {
             null
         }
 
-    private fun ensureBcProvider() {
-        if (Security.getProvider("BC") == null) {
-            Security.addProvider(BouncyCastleProvider())
-        }
-    }
+    /**
+     * Private BouncyCastle provider instance passed directly to JCA factories so this library
+     * never mutates JVM-global `java.security.Security` providers.
+     */
+    private val bcProvider: BouncyCastleProvider by lazy { BouncyCastleProvider() }
 
     /**
      * Verify a raw cryptographic signature across all supported key types (Ed25519, ECDSA P-256 /
@@ -861,12 +835,11 @@ internal object ProofEngineUtils {
         signatureBytes: ByteArray,
         extracted: ExtractedPublicKey,
     ): Boolean {
-        ensureBcProvider()
         return try {
             when (extracted.algorithm) {
                 "Ed25519" -> {
                     if (signatureBytes.size != SecurityConstants.ED25519_SIGNATURE_LENGTH_BYTES) return false
-                    java.security.Signature.getInstance("Ed25519", "BC").run {
+                    java.security.Signature.getInstance("Ed25519", bcProvider).run {
                         initVerify(extracted.publicKey)
                         update(payload)
                         verify(signatureBytes)
@@ -881,7 +854,7 @@ internal object ProofEngineUtils {
                         } else {
                             return false
                         }
-                    java.security.Signature.getInstance("SHA256withECDSA", "BC").run {
+                    java.security.Signature.getInstance("SHA256withECDSA", bcProvider).run {
                         initVerify(extracted.publicKey)
                         update(payload)
                         verify(der)
@@ -896,7 +869,7 @@ internal object ProofEngineUtils {
                         } else {
                             return false
                         }
-                    java.security.Signature.getInstance("SHA384withECDSA", "BC").run {
+                    java.security.Signature.getInstance("SHA384withECDSA", bcProvider).run {
                         initVerify(extracted.publicKey)
                         update(payload)
                         verify(der)
@@ -911,21 +884,21 @@ internal object ProofEngineUtils {
                         } else {
                             return false
                         }
-                    java.security.Signature.getInstance("SHA512withECDSA", "BC").run {
+                    java.security.Signature.getInstance("SHA512withECDSA", bcProvider).run {
                         initVerify(extracted.publicKey)
                         update(payload)
                         verify(der)
                     }
                 }
                 "RSA" -> {
-                    java.security.Signature.getInstance("SHA256withRSA", "BC").run {
+                    java.security.Signature.getInstance("SHA256withRSA", bcProvider).run {
                         initVerify(extracted.publicKey)
                         update(payload)
                         verify(signatureBytes)
                     }
                 }
                 "ML-DSA-44", "ML-DSA-65", "ML-DSA-87" -> {
-                    java.security.Signature.getInstance("ML-DSA", "BC").run {
+                    java.security.Signature.getInstance("ML-DSA", bcProvider).run {
                         initVerify(extracted.publicKey)
                         update(payload)
                         verify(signatureBytes)
@@ -959,7 +932,6 @@ internal object ProofEngineUtils {
         signedJwt: SignedJWT,
         extracted: ExtractedPublicKey,
     ): Boolean {
-        ensureBcProvider()
         val alg = signedJwt.header.algorithm ?: return false
         val sigBytes = signedJwt.signature.decode()
         return when (alg) {
@@ -990,7 +962,7 @@ internal object ProofEngineUtils {
                     false
                 } else {
                     try {
-                        java.security.Signature.getInstance("SHA256withRSA/PSS", "BC").run {
+                        java.security.Signature.getInstance("SHA256withRSA/PSS", bcProvider).run {
                             initVerify(extracted.publicKey)
                             update(signedJwt.signingInput)
                             verify(sigBytes)
@@ -1003,6 +975,23 @@ internal object ProofEngineUtils {
         }
     }
 
+    /**
+     * Verify an EdDSA (Ed25519) JWS signature using the Java Security API.
+     *
+     * Verifies the JWS signing input (`BASE64URL(header) || '.' || BASE64URL(payload)`)
+     * against the signature using the public key extracted from [verificationMethod].
+     *
+     * This intentionally avoids Nimbus' `Ed25519Verifier`, which requires the OPTIONAL
+     * `com.google.crypto.tink` dependency at runtime — not declared by this module — and
+     * would otherwise throw [NoClassDefFoundError] during verification.
+     *
+     * Fail-closed: any error (wrong `alg` header, unsupported key, malformed signature)
+     * yields `false`.
+     *
+     * @param signedJwt The parsed signed JWT
+     * @param verificationMethod The verification method holding the Ed25519 public key
+     * @return true if the signature is valid, false otherwise
+     */
     fun verifyEd25519Jws(
         signedJwt: SignedJWT,
         verificationMethod: VerificationMethod,

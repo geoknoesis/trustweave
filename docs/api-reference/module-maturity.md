@@ -65,9 +65,9 @@ defect claim, but it is a reason to run your own integration tests before depend
 | Module | Tests | Maturity |
 |--------|-------|----------|
 | `did:registrar` | 38 | Experimental |
-| `did:registrar-server-ktor` | 18 | Experimental |
+| `did:registrar-server-ktor` | 25 | Experimental |
 | `did:registrar-server-spring` | 22 | Experimental |
-| `credentials:vc-api-server` | 29 | Experimental |
+| `credentials:vc-api-server` | 33 | Experimental |
 | `credentials:oidc4vci-server` | 71 | Experimental |
 | `credentials:avp-authorization-server` | — | Experimental |
 | `trust-registry:trust-registry-core` | 16 | Experimental |
@@ -102,27 +102,28 @@ Individual plugins under `did/plugins/*`, `kms/plugins/*`, `anchors/plugins/*`, 
 
 Key notes and evolving plugin families:
 
-- DID methods: `did:plugins:ebsi`
+- DID methods: `did:plugins:ebsi`, `did:plugins:webvh`, `did:plugins:cel`
 - **`did:plugins:ethr` and `did:plugins:polygon` are in-memory only (not mainnet ERC-1056).** They do not read the ERC-1056 registry
   contract and keep no persistent index from a DID to its anchored document. A DID is resolvable only by the
   instance that created or updated it, and only until that process restarts: after a restart, or on any other
   instance, it resolves as not found. DIDs they create are not resolvable by standard ethr resolvers. Use them
   for experiments, not for DIDs that must outlive the process.
-- Credentials formats / proofs: `credentials:plugins:mdl`, `credentials:plugins:eudiw`, `credentials:plugins:jades`
-- Exchange / discovery: `credentials:plugins:siop`, `credentials:plugins:presentation-exchange`, `credentials:plugins:openid-federation`, `credentials:plugins:oidc4vci`, `credentials:plugins:oidc4vp`, `credentials:plugins:didcomm`, `credentials:plugins:chapi`
+- Credentials formats / proofs / rendering: `credentials:plugins:mdl`, `credentials:plugins:eudiw`, `credentials:plugins:jades`, `credentials:plugins:render-method`, `credentials:plugins:barcodes`
+- Exchange / discovery / browser protocols: `credentials:plugins:siop`, `credentials:plugins:presentation-exchange`, `credentials:plugins:openid-federation`, `credentials:plugins:oidc4vci`, `credentials:plugins:oidc4vp`, `credentials:plugins:didcomm`, `credentials:plugins:chapi`, `credentials:plugins:digital-credentials-api`
 - Status lists: `credentials:plugins:status-list:bitstring`, `credentials:plugins:status-list:token`, `credentials:plugins:status-list:publishing`, `credentials:plugins:status-list:database`, `credentials:plugins:status-list:server`
 - Agent authorization & micro-protocols: `credentials:plugins:verifiable-intent`, `credentials:plugins:avp-micro`
 - Wallet storage plugins: `wallet:plugins:database`, `wallet:plugins:file`, `wallet:plugins:cloud`
 
 Until each carries its own GA notice, treat the above as **Experimental**.
 
-## Pure Stubs (12 modules — not published to Maven Central)
+## Pure Stubs and Quarantined Modules (13 modules — not published to Maven Central)
 
-The following **12 pure stub modules** remain in the source tree as scaffolding but are **excluded from `distribution-bom` and Maven Central publishing** and marked `stub` in `trustweave-capabilities.json` and [assessed capabilities](assessed-capabilities.md):
+The following **13 stub / quarantined modules** remain in the source tree but are **excluded from `distribution-bom` and Maven Central publishing** and marked `stub` in `trustweave-capabilities.json` and [assessed capabilities](assessed-capabilities.md):
 
 | Module | Domain | Status |
 |--------|--------|--------|
 | `anchors:plugins:starknet` | Anchors | Stub — transaction operations not implemented |
+| `credentials:plugins:bbs` | Credentials | Quarantined stub — experimental non-ZKP XOR-mask stub (`zeroKnowledge = false`); excluded from BOM and Maven Central until real BLS12-381 `bbs-2023` is implemented |
 | `credentials:plugins:platforms:salesforce` | Credentials | Stub — every public method throws `InvalidOperation` |
 | `credentials:plugins:platforms:servicenow` | Credentials | Stub — every public method throws `InvalidOperation` |
 | `did:plugins:btcr` | DID | Stub — create/resolve not implemented |

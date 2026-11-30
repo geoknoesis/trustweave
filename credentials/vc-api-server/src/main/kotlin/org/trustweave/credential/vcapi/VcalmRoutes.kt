@@ -54,22 +54,20 @@ fun interface VcalmAuthorizer {
 
     companion object {
         /**
-         * Reference authorizer validating OAuth2 Bearer tokens mapped to scopes OR ZCAP-LD
-         * `Capability-Invocation` headers with matching action/scope.
+         * Reference authorizer validating OAuth2 Bearer tokens mapped to verified scopes.
+         *
+         * Raw `Capability-Invocation` HTTP headers are never trusted without cryptographic HTTP
+         * signature and ZCAP-LD capability chain verification; supply a custom [VcalmAuthorizer]
+         * implementation to verify ZCAP-LD invocations cryptographically.
          */
         fun fromTokenScopes(tokenToScopes: Map<String, Set<String>>): VcalmAuthorizer =
             VcalmAuthorizer { call, requiredScope ->
-                val auth = call.request.headers["Authorization"]
-                if (auth != null && auth.startsWith("Bearer ", ignoreCase = true)) {
-                    val token = auth.substring(7).trim()
-                    val scopes = tokenToScopes[token] ?: return@VcalmAuthorizer false
-                    return@VcalmAuthorizer requiredScope in scopes || "*" in scopes
-                }
-                val zcap = call.request.headers["Capability-Invocation"]
-                if (zcap != null && zcap.contains("action=\"$requiredScope\"")) {
-                    return@VcalmAuthorizer true
-                }
-                false
+                val auth = call.request.headers["Authorization"] ?: return@VcalmAuthorizer false
+                if (!auth.startsWith("Bearer ", ignoreCase = true)) return@VcalmAuthorizer false
+                val token = auth.substring(7).trim()
+                if (token.isEmpty()) return@VcalmAuthorizer false
+                val scopes = tokenToScopes[token] ?: return@VcalmAuthorizer false
+                requiredScope in scopes || "*" in scopes
             }
     }
 }
@@ -199,7 +197,10 @@ class VcalmWorkflowStore(
  * - `POST /workflows/{workflowId}/exchanges/{exchangeId}`
  * - `GET /workflows/{workflowId}/exchanges/{exchangeId}/protocols` (multi-protocol discovery: `vcapi`, `OID4VCI`, `OID4VP`)
  * - `POST /credentials/status`
- * - `GET /vc-api/resolve/{did}` & `GET /vc-api/dereference/{didUrl...}`
+ * - `GET /vc-api/resolve/{did}` & `GET /vc-api/dereference`
+ *
+ * Protected endpoints fail closed with HTTP `401 Unauthorized` when [authorizer] is `null`, unless
+ * [allowUnauthenticatedForTesting] is explicitly set to `true` in local test harnesses.
  */
 fun Routing.configureVcalmRoutes(
     service: CredentialService,
@@ -208,12 +209,23 @@ fun Routing.configureVcalmRoutes(
     didResolver: DidResolver? = null,
     authorizer: VcalmAuthorizer? = null,
     baseUrl: String = "https://vcapi.example",
+    allowUnauthenticatedForTesting: Boolean = false,
 ) {
     suspend fun requireScope(
         call: ApplicationCall,
         scope: String,
     ): Boolean {
-        if (authorizer == null) return true
+        if (authorizer == null) {
+            if (allowUnauthenticatedForTesting) return true
+            call.respond(
+                HttpStatusCode.Unauthorized,
+                VcApiErrorResponse(
+                    "UNAUTHORIZED",
+                    "VCALM authentication is not configured; provide a VcalmAuthorizer",
+                ),
+            )
+            return false
+        }
         if (!authorizer.authorize(call, scope)) {
             call.respond(HttpStatusCode.Forbidden, VcApiErrorResponse("FORBIDDEN", "Missing required VCALM scope '$scope'"))
             return false

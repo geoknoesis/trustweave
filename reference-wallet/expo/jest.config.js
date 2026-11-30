@@ -5,6 +5,11 @@ try {
 } catch {
   moduleNameMapper['^@noble/hashes/sha2\\.js$'] = '@noble/hashes/sha2'
 }
+try {
+  require.resolve('@noble/hashes/pbkdf2.js')
+} catch {
+  moduleNameMapper['^@noble/hashes/pbkdf2\\.js$'] = '@noble/hashes/pbkdf2'
+}
 
 module.exports = {
   preset: 'jest-expo',

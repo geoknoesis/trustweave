@@ -10,6 +10,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import org.trustweave.core.util.JsonCanonicalization
 import org.trustweave.core.util.MultikeyCodec
+import org.trustweave.did.base.DidMethodUtils
 import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.Signature
@@ -26,6 +27,11 @@ object WebVhLogVerifier {
     private val ED25519_SPKI_PREFIX =
         byteArrayOf(0x30, 0x2A, 0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, 0x70, 0x03, 0x21, 0x00)
 
+    private const val HOST_FORBIDDEN_CHARS = "@/\\?#[]"
+    private const val PATH_FORBIDDEN_CHARS = "@/\\?#"
+    private val RFC_1123_LABEL_REGEX = Regex("^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
+    private val SCID_REGEX = Regex("^[A-Za-z0-9_-]+$")
+
     private val json =
         Json {
             ignoreUnknownKeys = true
@@ -40,16 +46,25 @@ object WebVhLogVerifier {
         val domain: String,
         val pathSegments: List<String>,
     ) {
-        fun logUrl(scheme: String = "https"): String {
-            val decodedDomain = domain.replace("%3A", ":").replace("%3a", ":")
+        fun logUrl(
+            scheme: String = "https",
+            allowHttpForTesting: Boolean = false,
+        ): String {
+            val normalizedScheme = scheme.lowercase()
+            require(normalizedScheme == "https" || (allowHttpForTesting && normalizedScheme == "http")) {
+                "did:webvh requires HTTPS scheme (got '$scheme')"
+            }
             return if (pathSegments.isEmpty()) {
-                "$scheme://$decodedDomain/.well-known/did.jsonl"
+                "$normalizedScheme://$domain/.well-known/did.jsonl"
             } else {
-                "$scheme://$decodedDomain/${pathSegments.joinToString("/")}/did.jsonl"
+                "$normalizedScheme://$domain/${pathSegments.joinToString("/")}/did.jsonl"
             }
         }
 
-        fun witnessUrl(scheme: String = "https"): String = logUrl(scheme).removeSuffix("did.jsonl") + "did-witness.json"
+        fun witnessUrl(
+            scheme: String = "https",
+            allowHttpForTesting: Boolean = false,
+        ): String = logUrl(scheme, allowHttpForTesting).removeSuffix("did.jsonl") + "did-witness.json"
     }
 
     /**
@@ -70,17 +85,64 @@ object WebVhLogVerifier {
         val effectiveParameters: WebVhParameters,
     )
 
-    /** Parses `did:webvh:<scid>:<domain>[:<path>...]`. */
+    /**
+     * Parses and validates `did:webvh:<scid>:<domain>[:<path>...]`.
+     *
+     * Security hardening: rejects IP literals (IPv4/IPv6/decimal/hex/octal), invalid RFC 1123
+     * hostnames, invalid ports, empty segments, double-percent encoding, `.` / `..` dot-segments,
+     * and forbidden URL metacharacters (`@`, `/`, `\`, `?`, `#`, whitespace, control characters).
+     */
     fun parseDid(did: String): ParsedWebVhDid? {
         if (!did.startsWith("did:webvh:")) return null
+        if (did.any { it.isWhitespace() || it.isISOControl() }) return null
         val rest = did.removePrefix("did:webvh:")
-        val parts = rest.split(":")
-        if (parts.size < 2) return null
-        val scid = parts[0]
-        val domain = parts[1]
-        if (scid.isBlank() || domain.isBlank()) return null
-        val pathSegments = parts.drop(2).filter { it.isNotBlank() }
-        return ParsedWebVhDid(scid = scid, domain = domain, pathSegments = pathSegments)
+        val rawParts = rest.split(":")
+        if (rawParts.size < 2 || rawParts.any { it.isEmpty() }) return null
+
+        val scid = rawParts[0]
+        if (!SCID_REGEX.matches(scid)) return null
+
+        val decodedDomain =
+            try {
+                DidMethodUtils.percentDecode(rawParts[1])
+            } catch (_: IllegalArgumentException) {
+                return null
+            }
+        val decodedPaths =
+            try {
+                rawParts.drop(2).map { DidMethodUtils.percentDecode(it) }
+            } catch (_: IllegalArgumentException) {
+                return null
+            }
+
+        // Reject double-percent encoding (%252e -> %2e, %253A -> %3A, etc.)
+        if ('%' in decodedDomain || decodedPaths.any { '%' in it }) return null
+
+        if (decodedDomain.any { it in HOST_FORBIDDEN_CHARS || it.isWhitespace() || it.isISOControl() }) return null
+        val hostParts = decodedDomain.split(":")
+        if (hostParts.size > 2) return null
+
+        val hostname = hostParts[0]
+        if (hostname.isEmpty() || hostname.length > 253) return null
+        val labels = hostname.split(".")
+        if (labels.any { it.isEmpty() || !RFC_1123_LABEL_REGEX.matches(it) }) return null
+        // Reject IPv4 literals (dotted-quad, short-form, decimal, octal, hex): DNS TLDs are never all-numeric or 0x-hex
+        val lastLabel = labels.last()
+        if (lastLabel.all { it.isDigit() } || lastLabel.startsWith("0x", ignoreCase = true)) return null
+
+        if (hostParts.size == 2) {
+            val portStr = hostParts[1]
+            val port = portStr.toIntOrNull()
+            if (portStr.isEmpty() || !portStr.all { it.isDigit() } || port == null || port !in 1..65535) return null
+        }
+
+        for (segment in decodedPaths) {
+            if (segment.isEmpty()) return null
+            if (segment.any { it in PATH_FORBIDDEN_CHARS || it.isWhitespace() || it.isISOControl() }) return null
+            if (segment == "." || segment == "..") return null
+        }
+
+        return ParsedWebVhDid(scid = scid, domain = decodedDomain.lowercase(), pathSegments = decodedPaths)
     }
 
     /** Computes a `did:webvh` SHA-256 multihash base58btc (`z...`) over the JCS canonical form of [element]. */

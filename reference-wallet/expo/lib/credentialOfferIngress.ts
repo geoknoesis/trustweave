@@ -1,7 +1,7 @@
 import { b64uDecodeString } from './crypto'
 import { extractSubjectSubtitle, humanizeCredentialTitle } from './credentialClaims'
 import { buildCredentialClaimUrl, parseCredentialOfferQr, type CredentialOfferQrPayload } from './credentialOfferQr'
-import { fetchWithTimeout, formatHttpError } from './fetchWithTimeout'
+import { assertAllowedTransport, fetchWithTimeout, formatHttpError } from './fetchWithTimeout'
 import {
   parseOid4VciCredentialOffer,
   parseOid4VciOfferObject,
@@ -232,6 +232,7 @@ function extractTransport(url: string | undefined): 'https' | 'http' | undefined
 interface FetchOpts {
   signal?: AbortSignal
   timeoutMs?: number
+  allowHttp?: boolean
 }
 
 async function claimTrustWeaveDirect(
@@ -242,7 +243,11 @@ async function claimTrustWeaveDirect(
 ): Promise<WalletClaimResponse> {
   const issuerUrl = resolveIssuerUrl(offer.issuerUrl, fallbackBaseUrl)
   const url = buildCredentialClaimUrl(offer, holderDid, issuerUrl)
-  const res = await fetchWithTimeout(url, { signal: fetchOpts.signal }, fetchOpts.timeoutMs)
+  const res = await fetchWithTimeout(
+    url,
+    { signal: fetchOpts.signal, allowHttp: fetchOpts.allowHttp },
+    fetchOpts.timeoutMs,
+  )
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string; error_description?: string }
     throw new Error(formatHttpError(body.error_description ?? body.error, res.status, 'Issuer request failed'))
@@ -280,10 +285,11 @@ async function discoverIssuerMetadata(
   fallbackBaseUrl?: string,
   fetchOpts: FetchOpts = {},
 ): Promise<DiscoveredIssuerMetadata> {
+  assertAllowedTransport(metadataUrl, { allowHttp: fetchOpts.allowHttp })
   try {
     const res = await fetchWithTimeout(
       metadataUrl,
-      { headers: { accept: 'application/json' }, signal: fetchOpts.signal },
+      { headers: { accept: 'application/json' }, signal: fetchOpts.signal, allowHttp: fetchOpts.allowHttp },
       fetchOpts.timeoutMs,
     )
     if (!res.ok) return { credentialEndpoint: defaultCredentialEndpoint }
@@ -316,10 +322,11 @@ async function discoverEndpoint(
   fallbackBaseUrl?: string,
   fetchOpts: FetchOpts = {},
 ): Promise<string> {
+  assertAllowedTransport(metadataUrl, { allowHttp: fetchOpts.allowHttp })
   try {
     const res = await fetchWithTimeout(
       metadataUrl,
-      { headers: { accept: 'application/json' }, signal: fetchOpts.signal },
+      { headers: { accept: 'application/json' }, signal: fetchOpts.signal, allowHttp: fetchOpts.allowHttp },
       fetchOpts.timeoutMs,
     )
     if (!res.ok) return defaultUrl
@@ -512,6 +519,7 @@ async function claimOid4VciPreAuthorized(
   }
 
   const resolvedIssuer = resolveIssuerUrl(offer.issuerBase, fallbackBaseUrl)
+  assertAllowedTransport(resolvedIssuer, { allowHttp: fetchOpts.allowHttp })
   const { origin, issuerPath } = splitOriginAndPath(resolvedIssuer)
 
   const [issuerMeta, tokenEndpoint] = await Promise.all([
@@ -544,6 +552,7 @@ async function claimOid4VciPreAuthorized(
       },
       body: tokenForm,
       signal: fetchOpts.signal,
+      allowHttp: fetchOpts.allowHttp,
     },
     fetchOpts.timeoutMs,
   )
@@ -582,6 +591,7 @@ async function claimOid4VciPreAuthorized(
       },
       body: JSON.stringify(credRequestBody),
       signal: fetchOpts.signal,
+      allowHttp: fetchOpts.allowHttp,
     },
     fetchOpts.timeoutMs,
   )
@@ -617,7 +627,7 @@ async function claimOid4VciOfferUri(
   const resolvedOfferUri = resolveIssuerUrl(offer.offerUri, fallbackBaseUrl)
   const res = await fetchWithTimeout(
     resolvedOfferUri,
-    { headers: { accept: 'application/json' }, signal: fetchOpts.signal },
+    { headers: { accept: 'application/json' }, signal: fetchOpts.signal, allowHttp: fetchOpts.allowHttp },
     fetchOpts.timeoutMs,
   )
   const data = (await res.json().catch(() => null)) as Record<string, unknown> | null
@@ -663,7 +673,7 @@ async function claimHostedOffer(
   const url = `${resolvedBase}/api/public/claim/${encodeURIComponent(offer.offerCode)}`
   const res = await fetchWithTimeout(
     url,
-    { headers: { accept: 'application/json' }, signal: fetchOpts.signal },
+    { headers: { accept: 'application/json' }, signal: fetchOpts.signal, allowHttp: fetchOpts.allowHttp },
     fetchOpts.timeoutMs,
   )
   const data = (await res.json().catch(() => ({}))) as {
@@ -727,7 +737,11 @@ export async function claimIncomingCredentialOffer(
   signProofJwt?: ProofJwtSigner,
   options: { developerMode?: boolean; signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<WalletClaimResponse> {
-  const fetchOpts: FetchOpts = { signal: options.signal, timeoutMs: options.timeoutMs }
+  const fetchOpts: FetchOpts = {
+    signal: options.signal,
+    timeoutMs: options.timeoutMs,
+    allowHttp: Boolean(options.developerMode),
+  }
   try {
     if (parsed.protocol === 'direct-credential') {
       return parseOid4VciCredentialResponse(parsed.rawCredential, holderDid, '')

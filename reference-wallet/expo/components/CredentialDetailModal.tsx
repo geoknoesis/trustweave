@@ -291,6 +291,14 @@ export function CredentialDetailModal({ cred, visible, onClose, onDelete, onShar
               <View style={styles.techBody}>
                 <Text style={[styles.techKey, { color: t.textMuted }]}>Format</Text>
                 <Text style={[styles.mono, { color: t.text }]}>{cred.format}</Text>
+                {cred.format === 'vc-ld' || cred.signatureVerified === false ? (
+                  <>
+                    <Text style={[styles.techKey, { color: t.textMuted }]}>Local signature check</Text>
+                    <Text style={[styles.mono, { color: t.warning }]}>
+                      Not verified locally (JSON-LD profile; issuer trust, holder binding, and validity dates checked)
+                    </Text>
+                  </>
+                ) : null}
                 <View style={styles.techDidHeader}>
                   <Text style={[styles.techKey, { color: t.textMuted }]}>Issuer identifier</Text>
                   <Pressable

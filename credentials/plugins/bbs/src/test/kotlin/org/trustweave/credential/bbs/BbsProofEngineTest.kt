@@ -45,6 +45,10 @@ class BbsProofEngineTest {
                         didResolver = resolver,
                     ),
                 )
+            assertFalse(
+                engine.capabilities.zeroKnowledge,
+                "Non-ZKP BBS stub must not advertise zeroKnowledge = true",
+            )
 
             val vc =
                 engine.issue(

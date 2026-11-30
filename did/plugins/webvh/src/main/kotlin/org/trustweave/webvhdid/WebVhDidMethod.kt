@@ -1,5 +1,6 @@
 package org.trustweave.webvhdid
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -10,6 +11,9 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.ConnectionPool
+import okhttp3.Dns
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.trustweave.core.identifiers.KeyId
@@ -17,6 +21,8 @@ import org.trustweave.core.util.MultikeyCodec
 import org.trustweave.did.DidCreationOptions
 import org.trustweave.did.base.AbstractDidMethod
 import org.trustweave.did.base.DidMethodUtils
+import org.trustweave.did.base.ResolutionGuardedDns
+import org.trustweave.did.base.ResolutionNetworkGuard
 import org.trustweave.did.identifiers.Did
 import org.trustweave.did.model.DidDocument
 import org.trustweave.did.model.DidDocumentMetadata
@@ -30,9 +36,14 @@ import org.trustweave.kms.KeyHandle
 import org.trustweave.kms.KeyManagementService
 import org.trustweave.kms.results.GenerateKeyResult
 import org.trustweave.kms.results.SignResult
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.Proxy
+import java.net.UnknownHostException
 import java.time.Duration
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import kotlin.time.Clock
 import kotlin.time.Instant
 
@@ -324,7 +335,7 @@ class WebVhDidMethod(
             val localJsonl = exportLogJsonl(did)
             val jsonl =
                 localJsonl
-                    ?: fetcher.fetchLog(parsed.logUrl(scheme))
+                    ?: fetcher.fetchLog(parsed.logUrl(scheme, config.allowHttpForTesting))
                     ?: return@withContext DidMethodUtils.createErrorResolutionResult(
                         "notFound",
                         "did.jsonl log not found for '${did.value}'",
@@ -336,7 +347,7 @@ class WebVhDidMethod(
                 if (localJsonl != null) {
                     localWitnesses[did.value]?.toList().orEmpty()
                 } else {
-                    fetcher.fetchWitnesses(parsed.witnessUrl(scheme))?.let { raw ->
+                    fetcher.fetchWitnesses(parsed.witnessUrl(scheme, config.allowHttpForTesting))?.let { raw ->
                         runCatching { json.decodeFromString<List<WebVhWitnessEntry>>(raw) }.getOrDefault(emptyList())
                     } ?: emptyList()
                 }
@@ -344,6 +355,8 @@ class WebVhDidMethod(
             val verified =
                 try {
                     WebVhLogVerifier.verifyLog(did.value, jsonl, witnesses)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     return@withContext DidMethodUtils.createErrorResolutionResult(
                         "invalidDid",
@@ -451,16 +464,35 @@ class WebVhDidMethod(
 }
 
 /**
- * Default HTTP/HTTPS fetcher for `did:webvh` logs.
+ * Default HTTP/HTTPS fetcher for `did:webvh` logs with SSRF, redirect, proxy, and body-size hardening.
+ *
+ * Security invariants:
+ * - Enforces HTTPS unless [WebVhConfig.allowHttpForTesting] is explicitly enabled.
+ * - Rejects URLs carrying userinfo (`user:pass@host`).
+ * - Enforces DNS-pinned SSRF protection via [ResolutionNetworkGuard] and [ResolutionGuardedDns],
+ *   blocking loopback, private (RFC 1918 / IPv6 ULA), link-local (including `169.254.169.254`),
+ *   unspecified (`0.0.0.0`, `::`), CGNAT, multicast, and embedded-IPv4 IPv6 targets.
+ * - Disables HTTP/HTTPS redirects (`followRedirects = false`, `followSslRedirects = false`) and
+ *   system proxies (`Proxy.NO_PROXY`) so DNS pinning cannot be bypassed.
+ * - Caps response body reads at [maxResponseBytes] (default 2 MiB) using bounded streaming.
  */
 class DefaultHttpWebVhLogFetcher(
     private val config: WebVhConfig = WebVhConfig(),
+    private val maxResponseBytes: Int = DEFAULT_MAX_RESPONSE_BYTES,
+    private val dns: Dns = Dns.SYSTEM,
 ) : WebVhLogFetcher {
-    private val client: OkHttpClient =
+    init {
+        require(maxResponseBytes > 0) { "maxResponseBytes must be positive" }
+    }
+
+    internal val client: OkHttpClient =
         OkHttpClient
             .Builder()
             .followRedirects(false)
             .followSslRedirects(false)
+            .proxy(Proxy.NO_PROXY)
+            .dns(ResolutionGuardedDns(dns))
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
             .callTimeout(Duration.ofSeconds(config.timeoutSeconds))
             .build()
 
@@ -470,17 +502,67 @@ class DefaultHttpWebVhLogFetcher(
 
     private suspend fun fetchText(url: String): String? =
         withContext(Dispatchers.IO) {
-            if (!config.allowHttpForTesting && !url.startsWith("https://")) {
+            val httpUrl =
+                url.toHttpUrlOrNull()
+                    ?: throw IllegalArgumentException("Invalid did:webvh URL: '$url'")
+            if (!config.allowHttpForTesting && !httpUrl.isHttps) {
                 throw IllegalArgumentException("did:webvh requires HTTPS URLs: '$url'")
             }
+            require(httpUrl.username.isEmpty() && httpUrl.password.isEmpty()) {
+                "did:webvh URL must not contain userinfo: '$url'"
+            }
+
+            // Pre-flight SSRF check covers both hostnames and IP literals (which OkHttp skips Dns.lookup for).
+            val host = httpUrl.host.removePrefix("[").removeSuffix("]")
+            val resolved =
+                try {
+                    dns.lookup(host)
+                } catch (e: UnknownHostException) {
+                    throw IllegalArgumentException("did:webvh SSRF guard rejected host '$host': ${e.message}", e)
+                }
+            require(resolved.isNotEmpty()) {
+                "did:webvh SSRF guard rejected host '$host': did not resolve"
+            }
+            resolved.firstOrNull { ResolutionNetworkGuard.isDisallowed(it) }?.let { disallowed ->
+                throw IllegalArgumentException(
+                    "did:webvh SSRF guard rejected host '$host': resolves to disallowed address (${disallowed.hostAddress})",
+                )
+            }
+
             val request =
                 Request
                     .Builder()
-                    .url(url)
+                    .url(httpUrl)
                     .get()
                     .build()
             client.newCall(request).execute().use { resp ->
-                if (resp.isSuccessful) resp.body?.string() else null
+                if (!resp.isSuccessful) return@withContext null
+                val body = resp.body ?: return@withContext null
+                String(readCapped(body.byteStream(), maxResponseBytes), Charsets.UTF_8)
             }
         }
+
+    companion object {
+        /** Default maximum response body size (2 MiB) for `did.jsonl` and `did-witness.json`. */
+        const val DEFAULT_MAX_RESPONSE_BYTES: Int = 2 * 1024 * 1024
+
+        internal fun readCapped(
+            input: InputStream,
+            maxBytes: Int,
+        ): ByteArray {
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) {
+                    throw IllegalStateException("did:webvh response exceeds maximum allowed size of $maxBytes bytes")
+                }
+                out.write(buffer, 0, read)
+            }
+            return out.toByteArray()
+        }
+    }
 }

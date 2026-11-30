@@ -46,6 +46,10 @@
       "reason": "Pure stub anchor module; excluded from Maven Central publication (unpublishedModules)"
     },
     {
+      "name": "credentials-plugins-bbs-0.7.0.jar",
+      "reason": "Experimental non-ZKP BBS stub (XOR mask, not real BLS12-381 bbs-2023); excluded from Maven Central publication (unpublishedModules)"
+    },
+    {
       "name": "credentials-plugins-platforms-salesforce-0.7.0.jar",
       "reason": "Pure stub platform module; excluded from Maven Central publication (unpublishedModules)"
     },

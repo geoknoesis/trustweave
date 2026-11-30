@@ -30,6 +30,7 @@ export interface StoredCredential {
   issuerDid: string
   issuerName?: string
   trustSource?: IssuerTrustSource
+  signatureVerified?: boolean
   type: string[]
   subjectDid: string
   preview: { title: string; subtitle?: string }

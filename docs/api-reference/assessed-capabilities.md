@@ -33,8 +33,11 @@ Generated from `common/src/main/resources/trustweave-capabilities.json`. Unliste
 | `credentials:oidc4vci-server` | experimental | None | None |
 | `credentials:plugins:anchor` | experimental | None | None |
 | `credentials:plugins:avp-micro` | experimental | None | None |
+| `credentials:plugins:barcodes` | experimental | None | None |
+| `credentials:plugins:bbs` | stub | None | None |
 | `credentials:plugins:chapi` | experimental | None | None |
 | `credentials:plugins:didcomm` | experimental | None | None |
+| `credentials:plugins:digital-credentials-api` | experimental | None | None |
 | `credentials:plugins:eudiw` | experimental | None | None |
 | `credentials:plugins:jades` | experimental | None | None |
 | `credentials:plugins:mdl` | experimental | None | None |
@@ -45,6 +48,7 @@ Generated from `common/src/main/resources/trustweave-capabilities.json`. Unliste
 | `credentials:plugins:platforms:salesforce` | stub | None | None |
 | `credentials:plugins:platforms:servicenow` | stub | None | None |
 | `credentials:plugins:presentation-exchange` | experimental | None | None |
+| `credentials:plugins:render-method` | experimental | None | None |
 | `credentials:plugins:siop` | experimental | None | None |
 | `credentials:plugins:status-list:bitstring` | experimental | None | None |
 | `credentials:plugins:status-list:database` | experimental | None | None |
@@ -57,6 +61,7 @@ Generated from `common/src/main/resources/trustweave-capabilities.json`. Unliste
 | `did:did-identifiers-mp` | experimental | None | None |
 | `did:plugins:base` | experimental | None | None |
 | `did:plugins:btcr` | stub | None | None |
+| `did:plugins:cel` | experimental | None | None |
 | `did:plugins:cheqd` | experimental | None | None |
 | `did:plugins:ebsi` | experimental | None | None |
 | `did:plugins:ens` | stub | None | None |
@@ -74,6 +79,7 @@ Generated from `common/src/main/resources/trustweave-capabilities.json`. Unliste
 | `did:plugins:tezos` | stub | None | None |
 | `did:plugins:threebox` | stub | None | None |
 | `did:plugins:web` | experimental | None | None |
+| `did:plugins:webvh` | experimental | None | None |
 | `did:registrar` | experimental | None | None |
 | `did:registrar-server-ktor` | experimental | None | None |
 | `did:registrar-server-spring` | experimental | None | None |

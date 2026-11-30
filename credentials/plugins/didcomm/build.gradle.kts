@@ -37,6 +37,14 @@ dependencies {
     // DIDComm library (production crypto implementation)
     implementation(libs.didcommx)
 
+    // Patch vulnerable transitive dependencies pulled in by didcommx -> tink (protobuf-java 3.14.0, gson 2.8.6)
+    // so published POMs and runtime classpaths inherit fixed versions (GHSA-4gg5-vx3j-xwc7, GHSA-4jrv-ppp4-jm57,
+    // GHSA-735f-pc8j-v9w8, GHSA-g5ww-5jh7-63cx, GHSA-h4h5-3hr4-j3g2, GHSA-wrvw-hg22-4m67).
+    constraints {
+        implementation("com.google.protobuf:protobuf-java:${libs.versions.protobuf3.get()}")
+        implementation("com.google.code.gson:gson:${libs.versions.gson.get()}")
+    }
+
     // HTTP client for message delivery
     implementation(libs.okhttp)
 

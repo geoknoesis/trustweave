@@ -100,6 +100,8 @@ val netty41Version = libs.versions.netty41.get()
 val netty42Version = libs.versions.netty42.get()
 val vertx45Version = libs.versions.vertx45.get()
 val msgpackVersion = libs.versions.msgpack.get()
+val protobuf3Version = libs.versions.protobuf3.get()
+val gsonVersion = libs.versions.gson.get()
 
 // Modules built and tested in CI but deliberately excluded from Maven Central publication.
 // Mirror their produced binary JAR filenames in config/release-unpublished-jars.json so
@@ -117,6 +119,7 @@ val unpublishedModules =
         ":did:plugins:tezos",
         ":did:plugins:ens",
         ":anchors:plugins:starknet",
+        ":credentials:plugins:bbs",
         ":credentials:plugins:platforms:salesforce",
         ":credentials:plugins:platforms:servicenow",
         ":signatures:pades",
@@ -342,6 +345,20 @@ subprojects {
                 if (requested.group == "org.msgpack" && requested.name == "msgpack-core") {
                     useVersion(msgpackVersion)
                     because("msgpack-core advisory GHSA-cw39-r4h6-8j3x (CVE-2026-21452)")
+                }
+                if (requested.group == "com.google.protobuf" &&
+                    requested.name == "protobuf-java" &&
+                    requested.version?.startsWith("3.") == true
+                ) {
+                    useVersion(protobuf3Version)
+                    because(
+                        "protobuf-java 3.x advisories GHSA-4gg5-vx3j-xwc7, GHSA-735f-pc8j-v9w8, " +
+                            "GHSA-g5ww-5jh7-63cx, GHSA-h4h5-3hr4-j3g2, GHSA-wrvw-hg22-4m67",
+                    )
+                }
+                if (requested.group == "com.google.code.gson" && requested.name == "gson") {
+                    useVersion(gsonVersion)
+                    because("gson 2.8.6 advisory GHSA-4jrv-ppp4-jm57 (CVE-2022-25647)")
                 }
             }
         }

@@ -45,6 +45,7 @@ import {
 import {
   analyzeVerifierIdentity,
   credentialMatchesRequest,
+  evaluatePresentationShareGuard,
   isClaimRequested,
   type PresentationRequestParams,
   type PresentationRequestQrPayload,
@@ -123,10 +124,12 @@ export default function PresentScreen() {
   const abortRef = useRef<AbortController | null>(null)
   const phaseRef = useRef<Phase>('scan')
   const requestRef = useRef<PresentationRequestParams | null>(null)
+  const prefsRef = useRef<WalletPreferences | null>(null)
   const declineSentRef = useRef(false)
 
   phaseRef.current = phase
   requestRef.current = request
+  prefsRef.current = prefs
 
   const sendDeclineIfPending = useCallback(() => {
     if (
@@ -135,7 +138,9 @@ export default function PresentScreen() {
       requestRef.current?.responseUri
     ) {
       declineSentRef.current = true
-      void notifyDirectPostDeclined(requestRef.current.responseUri, requestRef.current.state)
+      void notifyDirectPostDeclined(requestRef.current.responseUri, requestRef.current.state, 2000, {
+        allowHttp: Boolean(prefsRef.current?.developerMode),
+      })
     }
   }, [])
 
@@ -328,6 +333,10 @@ export default function PresentScreen() {
     () => analyzeVerifierIdentity(verifierQr, request),
     [verifierQr, request],
   )
+  const shareGuard = useMemo(
+    () => evaluatePresentationShareGuard(verifierIdentity, { developerMode: prefs?.developerMode }),
+    [verifierIdentity, prefs?.developerMode],
+  )
   const isSingleUseDirectPost = Boolean(
     request?.responseMode === 'direct_post' ||
       request?.responseUri ||
@@ -372,6 +381,18 @@ export default function PresentScreen() {
       setStatus({
         kind: 'error',
         error: mapUserFriendlyError('The selected credential is no longer in your wallet.', 'Could not share'),
+      })
+      return
+    }
+    if (shareGuard.blocked) {
+      setStatus({
+        kind: 'error',
+        error: mapUserFriendlyError(
+          shareGuard.message ?? 'Sharing blocked for security reasons.',
+          shareGuard.reason === 'host_mismatch'
+            ? 'Verifier domain mismatch'
+            : 'Unencrypted link blocked',
+        ),
       })
       return
     }
@@ -489,7 +510,9 @@ export default function PresentScreen() {
     )
   }
 
-  const canShare = Boolean(selected && isCredentialBoundToHolder(selected, state.holder.did))
+  const canShare = Boolean(
+    selected && isCredentialBoundToHolder(selected, state.holder.did) && !shareGuard.blocked,
+  )
   const inFlight =
     status.kind === 'loadingRequest' || status.kind === 'buildingVp' || status.kind === 'submitting'
   const scrollContainerStyle = [s.container, { paddingBottom: Math.max(36, insets.bottom + 20) }]
@@ -826,12 +849,38 @@ export default function PresentScreen() {
           accessibilityLiveRegion="polite"
         >
           <View style={s.warnHead}>
-            <Ionicons name="warning-outline" size={18} color={t.danger} />
-            <Text style={[s.errorTitle, { color: t.danger }]}>Destination domain mismatch</Text>
+            <Ionicons name="shield-outline" size={18} color={t.danger} />
+            <Text style={[s.errorTitle, { color: t.danger }]}>
+              {shareGuard.reason === 'host_mismatch'
+                ? 'Sharing blocked — domain mismatch'
+                : 'Destination domain mismatch (Developer Mode)'}
+            </Text>
           </View>
           <Text style={[s.errorMessage, { color: t.text }]}>
-            This requester identifies as {verifierIdentity.clientIdHost}, but your credential will be sent to{' '}
-            {verifierIdentity.destinationHost}. Only continue if you trust {verifierIdentity.destinationHost}.
+            {shareGuard.reason === 'host_mismatch'
+              ? `This verifier’s client_id (${verifierIdentity.clientIdHost}) does not match response_uri (${verifierIdentity.destinationHost}). Sharing is blocked to prevent sending your credential to an unexpected host.`
+              : `This verifier’s client_id (${verifierIdentity.clientIdHost}) does not match response_uri (${verifierIdentity.destinationHost}). Developer Mode override is enabled — only continue if you trust ${verifierIdentity.destinationHost}.`}
+          </Text>
+          {shareGuard.reason === 'host_mismatch' ? (
+            <Text style={[s.errorHint, { color: t.textMuted }]}>
+              Decline this request and verify the link with the organization. Enable Developer Mode in Settings only for local testing.
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+
+      {shareGuard.reason === 'insecure_transport' ? (
+        <View
+          style={[s.errorPanel, { backgroundColor: t.dangerBg, borderColor: t.danger }]}
+          accessibilityRole="alert"
+          accessibilityLiveRegion="polite"
+        >
+          <View style={s.warnHead}>
+            <Ionicons name="lock-open-outline" size={18} color={t.danger} />
+            <Text style={[s.errorTitle, { color: t.danger }]}>Unencrypted link blocked</Text>
+          </View>
+          <Text style={[s.errorMessage, { color: t.text }]}>
+            Unencrypted http:// links are blocked. Enable Developer Mode in Settings only for local testing.
           </Text>
         </View>
       ) : null}
@@ -1103,22 +1152,32 @@ export default function PresentScreen() {
         ) : (
           <>
             <Ionicons
-              name={prefs?.biometricLockEnabled ? 'shield-checkmark-outline' : 'paper-plane-outline'}
+              name={
+                shareGuard.blocked
+                  ? 'ban-outline'
+                  : prefs?.biometricLockEnabled
+                    ? 'shield-checkmark-outline'
+                    : 'paper-plane-outline'
+              }
               size={18}
               color={t.onPrimary}
             />
             <Text style={[s.primaryBtnText, { color: t.onPrimary }]}>
-              {prefs?.biometricLockEnabled
-                ? totalCount > 0
-                  ? sharedCount > 0
-                    ? `Confirm & share (${sharedCount} ${sharedCount === 1 ? 'detail' : 'details'})`
-                    : 'Confirm & share (proof only)'
-                  : 'Confirm & share'
-                : totalCount > 0
-                  ? sharedCount > 0
-                    ? `Share (${sharedCount} ${sharedCount === 1 ? 'detail' : 'details'})`
-                    : 'Share proof only'
-                  : 'Share with requester'}
+              {shareGuard.reason === 'host_mismatch'
+                ? 'Blocked: domain mismatch'
+                : shareGuard.reason === 'insecure_transport'
+                  ? 'Blocked: unencrypted http://'
+                  : prefs?.biometricLockEnabled
+                    ? totalCount > 0
+                      ? sharedCount > 0
+                        ? `Confirm & share (${sharedCount} ${sharedCount === 1 ? 'detail' : 'details'})`
+                        : 'Confirm & share (proof only)'
+                      : 'Confirm & share'
+                    : totalCount > 0
+                      ? sharedCount > 0
+                        ? `Share (${sharedCount} ${sharedCount === 1 ? 'detail' : 'details'})`
+                        : 'Share proof only'
+                      : 'Share with requester'}
             </Text>
           </>
         )}

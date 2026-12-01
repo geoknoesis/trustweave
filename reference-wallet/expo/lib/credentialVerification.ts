@@ -14,6 +14,12 @@
  */
 import { b64uDecodeString, didKeyToPublicKey, parseJwsHeader, verifyJws } from './crypto'
 import { IssuerTrustPolicy, UntrustedIssuerError } from './issuerTrust'
+import {
+  DATA_INTEGRITY_PROOF_TYPE,
+  EDDSA_JCS_2022_CRYPTOSUITE,
+  verifyLeanVc2EddsaJcs,
+  type PublicKeyResolver,
+} from './leanEddsaJcsVerifier'
 import { decodeSdJwtVc } from './sdjwt'
 
 const MAX_BYTES = 1_048_576
@@ -44,10 +50,12 @@ export interface VerifyImportOptions {
   nowEpochSeconds?: number
   /** Optional display title forwarded into UntrustedIssuerError for the trust prompt. */
   credentialTitle?: string
+  /** Optional custom public key resolver for Data Integrity VC-LD (e.g. `did:web`). */
+  resolvePublicKey?: PublicKeyResolver
 }
 
 export interface VerifyImportResult {
-  /** True when the issuer cryptographic signature was verified locally; false for VC-LD JSON. */
+  /** True when the issuer cryptographic signature was verified locally; false for legacy VC-LD JSON. */
   signatureVerified: boolean
 }
 
@@ -71,6 +79,7 @@ export function verifyImportedCredential(
       options.holderDid,
       options.credentialTitle,
       options.nowEpochSeconds,
+      options.resolvePublicKey,
     )
   }
 
@@ -273,11 +282,37 @@ function parseVcLdDateEpoch(
   return Math.floor(ms / 1000)
 }
 
+function extractVcLdProofs(value: unknown): Record<string, unknown>[] {
+  if (isRecord(value)) return [value]
+  if (Array.isArray(value)) return value.filter(isRecord)
+  return []
+}
+
+function hasEddsaJcs2022Proof(parsed: Record<string, unknown>): boolean {
+  return extractVcLdProofs(parsed.proof).some(
+    (p) => p.type === DATA_INTEGRITY_PROOF_TYPE && p.cryptosuite === EDDSA_JCS_2022_CRYPTOSUITE,
+  )
+}
+
+function isEd25519DidKey(did: string): boolean {
+  try {
+    didKeyToPublicKey(did)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /**
- * VC-LD credentials cannot be cryptographically signature-verified locally in this
- * lightweight mobile profile, so we still fail closed on issuer trust, holder binding,
- * and validity window (`validFrom` / `validUntil` / `expirationDate`), and honestly
- * report `signatureVerified: false`.
+ * Verify a VC-LD credential on import.
+ *
+ * - For W3C Data Integrity `eddsa-jcs-2022` proofs with an Ed25519 `did:key` issuer (or an
+ *   explicit `resolvePublicKey` hook): performs full local cryptographic verification via
+ *   `verifyLeanVc2EddsaJcs`, failing closed on any signature or proof error, checking issuer
+ *   trust after cryptographic verification, and reporting `signatureVerified: true`.
+ * - For legacy suites (`Ed25519Signature2020`, `eddsa-rdfc-2022`) or `did:web` without a
+ *   local resolver: fails closed on issuer trust, holder binding, and validity window, and
+ *   honestly reports `signatureVerified: false`.
  */
 function verifyVcLdImport(
   rawJson: string,
@@ -285,6 +320,7 @@ function verifyVcLdImport(
   holderDid?: string,
   titleHint?: string,
   nowEpochSeconds?: number,
+  resolvePublicKey?: PublicKeyResolver,
 ): VerifyImportResult {
   let parsed: unknown
   try {
@@ -299,6 +335,24 @@ function verifyVcLdImport(
   if (!issuerDid) throw new Error('Credential issuer is missing')
   const types = Array.isArray(parsed.type) ? parsed.type.map(String) : []
   const fallbackTitle = titleHint ?? types.find((t) => t !== 'VerifiableCredential') ?? 'Credential'
+
+  if (hasEddsaJcs2022Proof(parsed) && (isEd25519DidKey(issuerDid) || resolvePublicKey !== undefined)) {
+    const result = verifyLeanVc2EddsaJcs(parsed, {
+      requireVc2Context: false,
+      issuerPolicy,
+      holderDid,
+      nowEpochSeconds,
+      resolvePublicKey,
+    })
+    if (!result.valid) {
+      if (result.code === 'UNTRUSTED_ISSUER') {
+        throw new UntrustedIssuerError(issuerDid, fallbackTitle)
+      }
+      throw new Error(result.reason)
+    }
+    return { signatureVerified: true }
+  }
+
   if (!issuerPolicy.isTrusted(issuerDid)) {
     throw new UntrustedIssuerError(issuerDid, fallbackTitle)
   }

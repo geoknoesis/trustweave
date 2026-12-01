@@ -1,5 +1,26 @@
 import { b64uDecodeString, didKeyToPublicKey, parseJwsHeader, verifyJws } from './crypto'
+import {
+  canonicalizeJcs,
+  signLeanVc2EddsaJcs,
+  verifyLeanVc2EddsaJcs,
+  type LeanVc2ErrorCode,
+  type LeanVc2SignOptions,
+  type LeanVc2VerificationResult,
+  type LeanVc2VerifyOptions,
+  type PublicKeyResolver,
+} from './lean-eddsa-jcs-verifier'
 import { decodeSdJwtVc } from './sdjwt'
+
+export {
+  canonicalizeJcs,
+  signLeanVc2EddsaJcs,
+  verifyLeanVc2EddsaJcs,
+  type LeanVc2ErrorCode,
+  type LeanVc2SignOptions,
+  type LeanVc2VerificationResult,
+  type LeanVc2VerifyOptions,
+  type PublicKeyResolver,
+}
 
 /**
  * Decides which issuers the wallet is willing to accept credentials from. A valid did:key
@@ -44,20 +65,41 @@ export interface VerifyImportOptions {
    * Omit only where no wallet holder exists, e.g. a verifier checking a presentation.
    */
   holderDid?: string
+  /** Optional override for current epoch seconds (testing). */
+  nowEpochSeconds?: number
+  /** Optional custom public key resolver for `vc-ld` (`eddsa-jcs-2022`) credentials (e.g. `did:web`). */
+  resolvePublicKey?: PublicKeyResolver
 }
 
 /**
  * Supported import profile: Ed25519 did:key issuer proofs from issuers accepted by
- * `options.issuerPolicy`; unsupported or untrusted issuers fail closed.
+ * `options.issuerPolicy` (plus `vc-ld` `eddsa-jcs-2022` verified fail-closed); unsupported or
+ * untrusted issuers fail closed.
  */
 export function verifyImportedCredential(
   compact: string,
-  format: 'vc+jwt' | 'vc+sd-jwt',
+  format: 'vc+jwt' | 'vc+sd-jwt' | 'vc-ld',
   options: VerifyImportOptions = {},
 ): void {
   const issuerPolicy = options.issuerPolicy ?? IssuerTrustPolicy.NONE
-  if (!['vc+jwt', 'vc+sd-jwt'].includes(format)) throw new Error('Unsupported credential format')
+  if (!['vc+jwt', 'vc+sd-jwt', 'vc-ld'].includes(format)) throw new Error('Unsupported credential format')
   if (new TextEncoder().encode(compact).byteLength > 1_048_576) throw new Error('Credential exceeds the 1 MiB import limit')
+  if (format === 'vc-ld') {
+    const result = verifyLeanVc2EddsaJcs(compact, {
+      requireVc2Context: false,
+      issuerPolicy,
+      holderDid: options.holderDid,
+      nowEpochSeconds: options.nowEpochSeconds,
+      resolvePublicKey: options.resolvePublicKey,
+    })
+    if (!result.valid) {
+      if (result.code === 'UNTRUSTED_ISSUER') {
+        throw new UntrustedIssuerError(result.issuerDid ?? '')
+      }
+      throw new Error(result.reason)
+    }
+    return
+  }
   if (format === 'vc+jwt' && compact.includes('~')) throw new Error('SD-JWT cannot be imported as a plain VC-JWT')
   if (format === 'vc+sd-jwt' && !compact.includes('~')) throw new Error('SD-JWT serialization requires a separator')
   const jwt = compact.split('~')[0]

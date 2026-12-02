@@ -1,0 +1,908 @@
+/* ============================================================================
+   TrustWeave Wallet Chrome Extension — Design System
+   WCAG 2.1 AA contrast (>= 4.5:1 text), indigo brand, crisp slate surfaces
+   ============================================================================ */
+
+:root {
+  --tw-primary: #4f46e5;
+  --tw-primary-hover: #4338ca;
+  --tw-primary-active: #3730a3;
+  --tw-primary-soft: #eef2ff;
+  --tw-primary-border: #c7d2fe;
+  --tw-primary-text: #3730a3;
+
+  --tw-bg: #f8fafc;
+  --tw-surface: #ffffff;
+  --tw-surface-muted: #f1f5f9;
+  --tw-border: #e2e8f0;
+  --tw-border-strong: #cbd5e1;
+
+  --tw-text: #0f172a;
+  --tw-text-secondary: #334155;
+  --tw-text-muted: #475569;
+
+  --tw-success-bg: #f0fdf4;
+  --tw-success-border: #bbf7d0;
+  --tw-success-text: #15803d;
+
+  --tw-warning-bg: #fffbeb;
+  --tw-warning-border: #fde68a;
+  --tw-warning-text: #92400e;
+
+  --tw-danger-bg: #fef2f2;
+  --tw-danger-border: #fecaca;
+  --tw-danger-text: #b91c1c;
+  --tw-danger-solid: #b91c1c;
+  --tw-danger-solid-hover: #991b1b;
+
+  --tw-radius-sm: 6px;
+  --tw-radius-md: 10px;
+  --tw-radius-lg: 14px;
+  --tw-radius-pill: 9999px;
+
+  --tw-shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --tw-shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.07), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --tw-shadow-md: 0 4px 12px rgba(15, 23, 42, 0.08);
+
+  --tw-font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Inter, sans-serif;
+  --tw-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--tw-bg);
+  color: var(--tw-text);
+  font-family: var(--tw-font-sans);
+  font-size: 13.5px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+body.tw-body-popup {
+  width: 380px;
+  min-height: 540px;
+  max-height: 600px;
+  overflow: hidden;
+}
+
+body.tw-body-approve {
+  width: 100%;
+  min-width: 360px;
+  max-width: 460px;
+  min-height: 100vh;
+  margin: 0 auto;
+  overflow-x: hidden;
+}
+
+#root {
+  height: 100%;
+}
+
+/* Focus rings — always visible on keyboard navigation */
+:focus-visible {
+  outline: 2px solid var(--tw-primary);
+  outline-offset: 2px;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+/* ============================================================================
+   App Shell Layouts
+   ============================================================================ */
+
+.tw-shell {
+  display: flex;
+  flex-direction: column;
+  height: 580px;
+  max-height: 600px;
+  background: var(--tw-bg);
+}
+
+.tw-approve-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  background: var(--tw-bg);
+}
+
+.tw-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 14px;
+  background: var(--tw-surface);
+  border-bottom: 1px solid var(--tw-border);
+  flex-shrink: 0;
+}
+
+.tw-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tw-brand-logo {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+
+.tw-brand-name {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--tw-text);
+  margin: 0;
+}
+
+.tw-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tw-scroll-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tw-sticky-footer {
+  flex-shrink: 0;
+  padding: 12px 14px;
+  background: var(--tw-surface);
+  border-top: 1px solid var(--tw-border);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.tw-center-screen {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 20px 16px;
+  min-height: 540px;
+  gap: 16px;
+  overflow-y: auto;
+}
+
+.tw-approve-center {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 24px 18px;
+  min-height: 100vh;
+  gap: 16px;
+}
+
+/* ============================================================================
+   Segmented Tabs
+   ============================================================================ */
+
+.tw-tabs-wrap {
+  padding: 10px 14px 0;
+  background: var(--tw-surface);
+  border-bottom: 1px solid var(--tw-border);
+  flex-shrink: 0;
+}
+
+.tw-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  background: var(--tw-surface-muted);
+  padding: 3px;
+  border-radius: var(--tw-radius-md);
+  margin-bottom: 10px;
+}
+
+.tw-tab {
+  border: none;
+  background: transparent;
+  color: var(--tw-text-muted);
+  font-weight: 600;
+  font-size: 12.5px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+
+.tw-tab:hover:not(.tw-tab-active) {
+  color: var(--tw-text);
+}
+
+.tw-tab-active {
+  background: var(--tw-surface);
+  color: var(--tw-primary);
+  box-shadow: var(--tw-shadow-xs);
+}
+
+/* ============================================================================
+   Cards & Surfaces
+   ============================================================================ */
+
+.tw-card {
+  background: var(--tw-surface);
+  border: 1px solid var(--tw-border);
+  border-radius: var(--tw-radius-lg);
+  padding: 14px;
+  box-shadow: var(--tw-shadow-xs);
+}
+
+.tw-card-interactive {
+  width: 100%;
+  text-align: left;
+  background: var(--tw-surface);
+  border: 1px solid var(--tw-border);
+  border-radius: var(--tw-radius-lg);
+  padding: 12px 14px;
+  box-shadow: var(--tw-shadow-xs);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, transform 0.1s ease;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tw-card-interactive:hover {
+  border-color: var(--tw-primary-border);
+  box-shadow: var(--tw-shadow-sm);
+}
+
+.tw-card-selected {
+  border-color: var(--tw-primary);
+  background: var(--tw-primary-soft);
+  box-shadow: 0 0 0 1px var(--tw-primary);
+}
+
+.tw-card-muted {
+  background: var(--tw-surface-muted);
+  border: 1px solid var(--tw-border);
+  border-radius: var(--tw-radius-md);
+  padding: 10px 12px;
+}
+
+.tw-section-title {
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--tw-text-muted);
+}
+
+.tw-heading {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--tw-text);
+}
+
+.tw-subheading {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--tw-text-muted);
+}
+
+/* ============================================================================
+   Buttons
+   ============================================================================ */
+
+.tw-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border-radius: var(--tw-radius-md);
+  font-weight: 600;
+  font-size: 13px;
+  padding: 9px 14px;
+  border: 1px solid transparent;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  line-height: 1.2;
+}
+
+.tw-btn-full {
+  width: 100%;
+}
+
+.tw-btn-flex {
+  flex: 1 1 0;
+}
+
+.tw-btn-sm {
+  padding: 6px 10px;
+  font-size: 12px;
+  border-radius: var(--tw-radius-sm);
+}
+
+.tw-btn-primary {
+  background: var(--tw-primary);
+  color: #ffffff;
+}
+
+.tw-btn-primary:hover:not(:disabled) {
+  background: var(--tw-primary-hover);
+}
+
+.tw-btn-primary:active:not(:disabled) {
+  background: var(--tw-primary-active);
+}
+
+.tw-btn-secondary {
+  background: var(--tw-surface);
+  color: var(--tw-text);
+  border-color: var(--tw-border-strong);
+}
+
+.tw-btn-secondary:hover:not(:disabled) {
+  background: var(--tw-surface-muted);
+}
+
+.tw-btn-ghost {
+  background: transparent;
+  color: var(--tw-text-secondary);
+}
+
+.tw-btn-ghost:hover:not(:disabled) {
+  background: var(--tw-surface-muted);
+  color: var(--tw-text);
+}
+
+.tw-btn-danger {
+  background: var(--tw-danger-bg);
+  color: var(--tw-danger-text);
+  border-color: var(--tw-danger-border);
+}
+
+.tw-btn-danger:hover:not(:disabled) {
+  background: #fee2e2;
+}
+
+.tw-btn-danger-solid {
+  background: var(--tw-danger-solid);
+  color: #ffffff;
+}
+
+.tw-btn-danger-solid:hover:not(:disabled) {
+  background: var(--tw-danger-solid-hover);
+}
+
+.tw-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--tw-radius-sm);
+  border: 1px solid var(--tw-border);
+  background: var(--tw-surface);
+  color: var(--tw-text-secondary);
+  padding: 0;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.tw-icon-btn:hover:not(:disabled) {
+  background: var(--tw-surface-muted);
+  color: var(--tw-text);
+}
+
+/* ============================================================================
+   Badges & Pills
+   ============================================================================ */
+
+.tw-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: var(--tw-radius-pill);
+  border: 1px solid transparent;
+  white-space: nowrap;
+  line-height: 1.4;
+}
+
+.tw-badge-indigo {
+  background: var(--tw-primary-soft);
+  color: var(--tw-primary-text);
+  border-color: var(--tw-primary-border);
+}
+
+.tw-badge-success {
+  background: var(--tw-success-bg);
+  color: var(--tw-success-text);
+  border-color: var(--tw-success-border);
+}
+
+.tw-badge-warning {
+  background: var(--tw-warning-bg);
+  color: var(--tw-warning-text);
+  border-color: var(--tw-warning-border);
+}
+
+.tw-badge-danger {
+  background: var(--tw-danger-bg);
+  color: var(--tw-danger-text);
+  border-color: var(--tw-danger-border);
+}
+
+.tw-badge-neutral {
+  background: var(--tw-surface-muted);
+  color: var(--tw-text-secondary);
+  border-color: var(--tw-border);
+}
+
+/* ============================================================================
+   Alerts & Banners
+   ============================================================================ */
+
+.tw-alert {
+  border-radius: var(--tw-radius-md);
+  padding: 10px 12px;
+  font-size: 12.5px;
+  border: 1px solid transparent;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tw-alert-title {
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.tw-alert-danger {
+  background: var(--tw-danger-bg);
+  color: var(--tw-danger-text);
+  border-color: var(--tw-danger-border);
+}
+
+.tw-alert-warning {
+  background: var(--tw-warning-bg);
+  color: var(--tw-warning-text);
+  border-color: var(--tw-warning-border);
+}
+
+.tw-alert-success {
+  background: var(--tw-success-bg);
+  color: var(--tw-success-text);
+  border-color: var(--tw-success-border);
+}
+
+.tw-alert-info {
+  background: var(--tw-primary-soft);
+  color: var(--tw-primary-text);
+  border-color: var(--tw-primary-border);
+}
+
+.tw-pending-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 14px;
+  background: var(--tw-primary);
+  color: #ffffff;
+  border: none;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: left;
+  flex-shrink: 0;
+}
+
+.tw-pending-banner:hover {
+  background: var(--tw-primary-hover);
+}
+
+/* ============================================================================
+   Forms & Inputs
+   ============================================================================ */
+
+.tw-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.tw-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--tw-text-secondary);
+}
+
+.tw-hint {
+  font-size: 12px;
+  color: var(--tw-text-muted);
+  margin: 0;
+}
+
+.tw-input,
+.tw-select,
+.tw-textarea {
+  width: 100%;
+  border: 1px solid var(--tw-border-strong);
+  background: var(--tw-surface);
+  color: var(--tw-text);
+  border-radius: var(--tw-radius-md);
+  padding: 9px 11px;
+  font-size: 13px;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.tw-input:focus,
+.tw-select:focus,
+.tw-textarea:focus {
+  border-color: var(--tw-primary);
+  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.14);
+  outline: none;
+}
+
+.tw-textarea {
+  resize: vertical;
+  min-height: 74px;
+  font-family: var(--tw-font-mono);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.tw-mono {
+  font-family: var(--tw-font-mono);
+  font-size: 11.5px;
+  word-break: break-all;
+}
+
+/* ============================================================================
+   Toggle Switch
+   ============================================================================ */
+
+.tw-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 38px;
+  height: 22px;
+  border-radius: var(--tw-radius-pill);
+  border: 1px solid var(--tw-border-strong);
+  background: #cbd5e1;
+  padding: 2px;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.tw-switch[aria-checked='true'] {
+  background: var(--tw-primary);
+  border-color: var(--tw-primary);
+}
+
+.tw-switch-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.25);
+  transform: translateX(0);
+  transition: transform 0.15s ease;
+}
+
+.tw-switch[aria-checked='true'] .tw-switch-thumb {
+  transform: translateX(16px);
+}
+
+/* Checkbox row */
+.tw-checkbox-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 12px;
+  border-radius: var(--tw-radius-md);
+  background: var(--tw-surface);
+  border: 1px solid var(--tw-border);
+  cursor: pointer;
+}
+
+.tw-checkbox-row input[type='checkbox'] {
+  margin-top: 2px;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--tw-primary);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+/* ============================================================================
+   Claim Rows & Key-Value Lists
+   ============================================================================ */
+
+.tw-claims-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.tw-claim-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--tw-border);
+}
+
+.tw-claim-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.tw-claim-row:first-child {
+  padding-top: 0;
+}
+
+.tw-claim-label {
+  font-size: 12px;
+  color: var(--tw-text-muted);
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.tw-claim-value {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--tw-text);
+  text-align: right;
+  word-break: break-word;
+  max-width: 62%;
+}
+
+.tw-disclosure-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: var(--tw-radius-md);
+  border: 1px solid var(--tw-border);
+  background: var(--tw-surface);
+}
+
+.tw-disclosure-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+/* ============================================================================
+   Row Helpers & Utilities
+   ============================================================================ */
+
+.tw-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tw-row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tw-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tw-col-sm {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tw-truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tw-divider {
+  height: 1px;
+  background: var(--tw-border);
+  border: none;
+  margin: 4px 0;
+}
+
+/* Quick segmented toggle (Minimal / All) */
+.tw-seg-group {
+  display: inline-flex;
+  background: var(--tw-surface-muted);
+  border: 1px solid var(--tw-border);
+  border-radius: var(--tw-radius-sm);
+  padding: 2px;
+  gap: 2px;
+}
+
+.tw-seg-btn {
+  border: none;
+  background: transparent;
+  color: var(--tw-text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 9px;
+  border-radius: 4px;
+}
+
+.tw-seg-btn[aria-pressed='true'] {
+  background: var(--tw-surface);
+  color: var(--tw-primary);
+  box-shadow: var(--tw-shadow-xs);
+}
+
+/* Empty state */
+.tw-empty {
+  text-align: center;
+  padding: 28px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  background: var(--tw-surface);
+  border: 1px dashed var(--tw-border-strong);
+  border-radius: var(--tw-radius-lg);
+}
+
+.tw-empty-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: var(--tw-primary-soft);
+  color: var(--tw-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Spinner */
+.tw-spinner {
+  width: 15px;
+  height: 15px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: tw-spin 0.65s linear infinite;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+@keyframes tw-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Activity & checks */
+.tw-activity-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--tw-border);
+  font-size: 12.5px;
+}
+
+.tw-activity-item:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.tw-check-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--tw-radius-sm);
+  background: var(--tw-surface-muted);
+  font-size: 12.5px;
+}
+
+/* Details / summary collapsible */
+.tw-details {
+  border: 1px solid var(--tw-border);
+  border-radius: var(--tw-radius-md);
+  background: var(--tw-surface);
+  padding: 10px 12px;
+}
+
+.tw-details summary {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--tw-text-muted);
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.tw-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.tw-details[open] summary {
+  margin-bottom: 10px;
+  color: var(--tw-danger-text);
+}
+
+/* File input button styling */
+.tw-file-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 11px;
+  border-radius: var(--tw-radius-sm);
+  border: 1px solid var(--tw-border-strong);
+  background: var(--tw-surface);
+  color: var(--tw-text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tw-file-label:hover {
+  background: var(--tw-surface-muted);
+}
+
+.tw-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}

@@ -8,7 +8,8 @@
     "dev": "vite build --watch",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:e2e": "node scripts/e2e-chromium.mjs"
   },
   "dependencies": {
     "@noble/ed25519": "3.2.0",

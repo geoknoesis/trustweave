@@ -347,25 +347,15 @@ export function PopupApp() {
     }
   }
 
-  const ensureHostPermissions = async (
-    origins: string[],
-  ): Promise<'granted' | 'denied' | 'needs-gesture'> => {
-    if (origins.length === 0) return 'granted'
+  const hasHostPermissions = async (origins: string[]): Promise<boolean> => {
+    if (origins.length === 0) return true
     if (typeof chrome === 'undefined' || !chrome.permissions?.contains) {
-      return 'granted'
+      return true
     }
     try {
-      const already = await chrome.permissions.contains({ origins })
-      if (already) return 'granted'
+      return await chrome.permissions.contains({ origins })
     } catch {
-      return 'granted'
-    }
-    if (!chrome.permissions.request) return 'granted'
-    try {
-      const granted = await chrome.permissions.request({ origins })
-      return granted ? 'granted' : 'denied'
-    } catch {
-      return 'needs-gesture'
+      return true
     }
   }
 
@@ -376,28 +366,6 @@ export function PopupApp() {
   ) => {
     setScanError(null)
     setPendingPermission(null)
-
-    const origins = extractPermissionOrigins(uri, tabOrigin)
-    if (!skipPermissionCheck && origins.length > 0) {
-      const perm = await ensureHostPermissions(origins)
-      if (perm === 'needs-gesture') {
-        setPendingPermission({
-          uri,
-          tabOrigin,
-          origins,
-          hostsLabel: describeOrigins(origins),
-        })
-        setScanStatus(null)
-        return
-      }
-      if (perm === 'denied') {
-        setScanError(
-          `Host access to ${describeOrigins(origins)} was declined. Grant access to fetch this issuer or verifier request.`,
-        )
-        setScanStatus(null)
-        return
-      }
-    }
 
     setScanStatus('Fetching request details…')
     try {
@@ -411,8 +379,25 @@ export function PopupApp() {
       setPastedUri('')
       await refreshState()
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not process this link.'
+      const origins = extractPermissionOrigins(uri, tabOrigin)
+      const looksLikeCorsOrNetwork =
+        /failed to fetch|networkerror|cors|load failed/i.test(msg)
+      if (!skipPermissionCheck && looksLikeCorsOrNetwork && origins.length > 0) {
+        const alreadyGranted = await hasHostPermissions(origins)
+        if (!alreadyGranted && typeof chrome !== 'undefined' && typeof chrome.permissions?.request === 'function') {
+          setPendingPermission({
+            uri,
+            tabOrigin,
+            origins,
+            hostsLabel: describeOrigins(origins),
+          })
+          setScanStatus(null)
+          return
+        }
+      }
       setScanStatus(null)
-      setScanError(err instanceof Error ? err.message : 'Could not process this link.')
+      setScanError(msg)
     }
   }
 

@@ -16,12 +16,26 @@ export type WalletRequest =
   | { type: 'VAULT_GET_STATE' }
   | { type: 'VAULT_CREATE'; passphrase: string }
   | { type: 'VAULT_UNLOCK'; passphrase: string }
+  | {
+      type: 'VAULT_ENROLL_BIOMETRIC'
+      credentialId: string
+      prfSupported: boolean
+      prfKeyB64u?: string
+      saltB64u: string
+      rpId?: string
+      bridgeUrl?: string
+    }
+  | { type: 'VAULT_UNLOCK_BIOMETRIC'; prfKeyB64u: string }
+  | { type: 'VAULT_DISABLE_BIOMETRIC' }
   | { type: 'VAULT_LOCK' }
   | { type: 'VAULT_RESET' }
   | {
       type: 'VAULT_UPDATE_SETTINGS'
       autoLockMinutes?: number
       developerMode?: boolean
+      biometricBridgeUrl?: string
+      requireBiometricForShare?: boolean
+      requireFaceMatchForPortrait?: boolean
     }
   | { type: 'VAULT_DELETE_CREDENTIAL'; credentialId: string }
   | { type: 'VAULT_REMOVE_TRUSTED_ISSUER'; issuerDid: string }
@@ -91,6 +105,9 @@ export interface WalletResponsePayloadMap {
   VAULT_GET_STATE: WalletStateSnapshot
   VAULT_CREATE: WalletStateSnapshot
   VAULT_UNLOCK: WalletStateSnapshot
+  VAULT_ENROLL_BIOMETRIC: WalletStateSnapshot
+  VAULT_UNLOCK_BIOMETRIC: WalletStateSnapshot
+  VAULT_DISABLE_BIOMETRIC: WalletStateSnapshot
   VAULT_LOCK: WalletStateSnapshot
   VAULT_RESET: WalletStateSnapshot
   VAULT_UPDATE_SETTINGS: WalletStateSnapshot

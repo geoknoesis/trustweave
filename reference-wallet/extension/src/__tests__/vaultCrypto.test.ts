@@ -3,6 +3,7 @@ import {
   decryptBackup,
   decryptJson,
   deriveKek,
+  derivePrfKek,
   encryptBackup,
   encryptJson,
   ENCRYPTED_BACKUP_SCHEMA,
@@ -12,8 +13,11 @@ import {
   inspectBackupFormat,
   LEGACY_PLAINTEXT_BACKUP_SCHEMA,
   unwrapDek,
+  unwrapDekWithPrf,
   VAULT_ENVELOPE_SCHEMA,
   wrapDek,
+  wrapDekWithPrf,
+  WRAPPED_DEK_PRF_SCHEMA,
 } from '../lib/vaultCrypto'
 
 // Fast iteration count for unit tests (within allowed [10_000..2_000_000] bounds)
@@ -120,5 +124,57 @@ describe('vaultCrypto (WebCrypto PBKDF2 + AES-256-GCM)', () => {
     const salt = new Uint8Array(new ArrayBuffer(16))
     const kek = await deriveKek('test-pass-1234', salt, TEST_ITERATIONS)
     expect(kek.algorithm.name).toBe('AES-GCM')
+  })
+
+  it('wraps and unwraps a DEK with WebAuthn PRF (HKDF-SHA256 + AES-256-GCM) and fails closed on wrong key or tampering', async () => {
+    const dek = await generateDek()
+    const prfKey = new Uint8Array(32)
+    globalThis.crypto.getRandomValues(prfKey)
+    const salt = new Uint8Array(32)
+    globalThis.crypto.getRandomValues(salt)
+
+    const prfKek = await derivePrfKek(prfKey, salt)
+    expect(prfKek.algorithm.name).toBe('AES-GCM')
+
+    const wrapped = await wrapDekWithPrf(dek, prfKey, salt)
+    expect(wrapped.schema).toBe(WRAPPED_DEK_PRF_SCHEMA)
+    expect(wrapped.kdf).toBe('HKDF-SHA256')
+    expect(wrapped.cipher).toBe('AES-256-GCM')
+
+    const unwrapped = await unwrapDekWithPrf(wrapped, prfKey)
+    const payload = { holder: 'did:key:z6MkBiometric', ok: true }
+    const env = await encryptJson(payload, dek)
+    const dec = await decryptJson<typeof payload>(env, unwrapped)
+    expect(dec).toEqual(payload)
+
+    // Wrong PRF key must fail closed
+    const wrongPrfKey = new Uint8Array(prfKey)
+    wrongPrfKey[0] ^= 0xff
+    await expect(unwrapDekWithPrf(wrapped, wrongPrfKey)).rejects.toThrow(/Biometric unlock failed/i)
+
+    // Tampered ciphertext must fail closed
+    const tamperedCipher = {
+      ...wrapped,
+      ciphertext: wrapped.ciphertext.slice(0, -4) + 'AAAA',
+    }
+    await expect(unwrapDekWithPrf(tamperedCipher, prfKey)).rejects.toThrow(/Biometric unlock failed/i)
+
+    // Tampered salt must fail closed
+    const tamperedSalt = {
+      ...wrapped,
+      salt: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+    }
+    await expect(unwrapDekWithPrf(tamperedSalt, prfKey)).rejects.toThrow(/Biometric unlock failed/i)
+
+    // Wrong schema must fail closed
+    const badSchema = {
+      ...wrapped,
+      schema: 'tw-ext-dek-v1' as typeof WRAPPED_DEK_PRF_SCHEMA,
+    }
+    await expect(unwrapDekWithPrf(badSchema, prfKey)).rejects.toThrow(/Unrecognized biometric wrapped/i)
+
+    // Short PRF key / salt must fail
+    await expect(wrapDekWithPrf(dek, new Uint8Array(8), salt)).rejects.toThrow(/at least 16 bytes/i)
+    await expect(wrapDekWithPrf(dek, prfKey, new Uint8Array(8))).rejects.toThrow(/at least 16 bytes/i)
   })
 })

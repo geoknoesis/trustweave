@@ -12,6 +12,7 @@ import {
   publicKeyToDidKey,
   type Ed25519KeyPair,
 } from '../lib/crypto'
+import { validateBiometricBridgeUrl } from '../lib/biometricAuth'
 import {
   extractCredentialSummary,
   extractDisplayClaims,
@@ -41,14 +42,17 @@ import {
   submitPresentation,
 } from '../lib/presentation'
 import {
+  clearBiometricWrappedDek,
   clearSessionDek,
   createChromeStorageAdapter,
   DEFAULT_VAULT_META,
+  readBiometricWrappedDek,
   readEncryptedVault,
   readPendingApproval,
   readSessionDekRaw,
   readVaultMeta,
   readWrappedDek,
+  writeBiometricWrappedDek,
   writeEncryptedVault,
   writePendingApproval,
   writeSessionDekRaw,
@@ -60,6 +64,7 @@ import {
   type PendingShareApproval,
   type StoredCredential,
   type VaultData,
+  type VaultPublicMeta,
 } from '../lib/storage'
 import {
   assertValidPassphrase,
@@ -74,7 +79,9 @@ import {
   inspectBackupFormat,
   LEGACY_PLAINTEXT_BACKUP_SCHEMA,
   unwrapDek,
+  unwrapDekWithPrf,
   wrapDek,
+  wrapDekWithPrf,
 } from '../lib/vaultCrypto'
 
 export const AUTO_LOCK_ALARM_NAME = 'trustweave-auto-lock'
@@ -288,12 +295,146 @@ export function createWalletController(deps: WalletControllerDeps): WalletContro
         return buildStateSnapshot()
       }
 
+      case 'VAULT_ENROLL_BIOMETRIC': {
+        const { dek, vault } = await requireUnlocked()
+        const meta = await readVaultMeta(storage)
+        const credentialId = typeof message.credentialId === 'string' ? message.credentialId.trim() : ''
+        if (!credentialId) {
+          throw new Error('Biometric credential ID is required.')
+        }
+        const saltB64u = typeof message.saltB64u === 'string' ? message.saltB64u.trim() : ''
+        if (!saltB64u) {
+          throw new Error('Biometric salt is required.')
+        }
+        let saltBytes: Uint8Array<ArrayBuffer>
+        try {
+          saltBytes = b64uDecode(saltB64u)
+        } catch {
+          throw new Error('Biometric salt is not valid base64url.')
+        }
+        if (saltBytes.length < 16) {
+          throw new Error('Biometric salt must be at least 16 bytes.')
+        }
+
+        const validatedBridgeUrl =
+          typeof message.bridgeUrl === 'string' && message.bridgeUrl.trim().length > 0
+            ? validateBiometricBridgeUrl(message.bridgeUrl, meta.developerMode).toString()
+            : meta.biometricBridgeUrl
+
+        const hasPrfKey = Boolean(
+          message.prfSupported &&
+            typeof message.prfKeyB64u === 'string' &&
+            message.prfKeyB64u.trim().length > 0,
+        )
+
+        if (hasPrfKey) {
+          let prfKeyBytes: Uint8Array<ArrayBuffer>
+          try {
+            prfKeyBytes = b64uDecode(message.prfKeyB64u!.trim())
+          } catch {
+            throw new Error('Biometric PRF key is not valid base64url.')
+          }
+          const wrappedPrf = await wrapDekWithPrf(dek, prfKeyBytes, saltBytes)
+          await writeBiometricWrappedDek(storage, wrappedPrf)
+        } else {
+          await clearBiometricWrappedDek(storage)
+        }
+
+        const rpId = typeof message.rpId === 'string' ? message.rpId.trim() : ''
+        const nextMeta: VaultPublicMeta = {
+          initialized: meta.initialized,
+          autoLockMinutes: meta.autoLockMinutes,
+          developerMode: meta.developerMode,
+          biometricEnabled: true,
+          biometricPrfSupported: hasPrfKey,
+          biometricCredentialId: credentialId,
+          biometricSaltB64u: saltB64u,
+          ...(rpId ? { biometricRpId: rpId } : {}),
+          biometricBridgeUrl: validatedBridgeUrl,
+          requireBiometricForShare: meta.requireBiometricForShare,
+          requireFaceMatchForPortrait: meta.requireFaceMatchForPortrait,
+        }
+        await writeVaultMeta(storage, nextMeta)
+
+        appendActivityEntry(vault, {
+          kind: 'updated',
+          title: 'Enabled OS biometric security',
+          subtitle: hasPrfKey
+            ? 'WebAuthn PRF unlock and biometric confirmation enabled'
+            : 'OS biometric confirmation enabled (passphrase required to unlock)',
+          status: 'success',
+        })
+        await persistVault(vault, dek)
+        return buildStateSnapshot()
+      }
+
+      case 'VAULT_UNLOCK_BIOMETRIC': {
+        const meta = await readVaultMeta(storage)
+        if (!meta.initialized) {
+          throw new Error('No wallet vault found. Create a new vault first.')
+        }
+        if (!meta.biometricEnabled || !meta.biometricPrfSupported) {
+          throw new Error('Biometric unlock is not enabled for this wallet.')
+        }
+        const prfKeyB64u = typeof message.prfKeyB64u === 'string' ? message.prfKeyB64u.trim() : ''
+        if (!prfKeyB64u) {
+          throw new Error('Biometric PRF key is required to unlock.')
+        }
+        const wrappedPrf = await readBiometricWrappedDek(storage)
+        const encrypted = await readEncryptedVault(storage)
+        if (!wrappedPrf || !encrypted) {
+          throw new Error('Biometric vault key is missing or corrupted. Unlock with your passphrase.')
+        }
+        let prfKeyBytes: Uint8Array<ArrayBuffer>
+        try {
+          prfKeyBytes = b64uDecode(prfKeyB64u)
+        } catch {
+          throw new Error('Biometric unlock failed: invalid PRF key.')
+        }
+        const dek = await unwrapDekWithPrf(wrappedPrf, prfKeyBytes)
+        // Verify vault ciphertext decrypts cleanly before caching session DEK.
+        const vault = await decryptJson<VaultData>(encrypted, dek)
+        const derivedDid = publicKeyToDidKey(b64uDecode(vault.holder.publicKey))
+        if (derivedDid !== vault.holder.did) {
+          throw new Error('Wallet identity key consistency check failed.')
+        }
+        await writeSessionDekRaw(storage, await exportDekRaw(dek))
+        await refreshAutoLock()
+        return buildStateSnapshot()
+      }
+
+      case 'VAULT_DISABLE_BIOMETRIC': {
+        const { dek, vault } = await requireUnlocked()
+        await clearBiometricWrappedDek(storage)
+        const meta = await readVaultMeta(storage)
+        const nextMeta: VaultPublicMeta = {
+          initialized: meta.initialized,
+          autoLockMinutes: meta.autoLockMinutes,
+          developerMode: meta.developerMode,
+          biometricEnabled: false,
+          biometricPrfSupported: false,
+          biometricBridgeUrl: meta.biometricBridgeUrl,
+          requireBiometricForShare: false,
+          requireFaceMatchForPortrait: meta.requireFaceMatchForPortrait,
+        }
+        await writeVaultMeta(storage, nextMeta)
+        appendActivityEntry(vault, {
+          kind: 'updated',
+          title: 'Disabled OS biometric security',
+          subtitle: 'Removed biometric wrapped key from this device',
+          status: 'success',
+        })
+        await persistVault(vault, dek)
+        return buildStateSnapshot()
+      }
+
       case 'VAULT_LOCK': {
         await lockVault()
         return buildStateSnapshot()
       }
 
       case 'VAULT_RESET': {
+        await clearBiometricWrappedDek(storage)
         await storage.local.clear()
         await storage.session.clear()
         if (deps.clearAutoLock) {
@@ -304,14 +445,27 @@ export function createWalletController(deps: WalletControllerDeps): WalletContro
 
       case 'VAULT_UPDATE_SETTINGS': {
         const current = await readVaultMeta(storage)
-        const next = {
+        const nextDeveloperMode =
+          typeof message.developerMode === 'boolean' ? message.developerMode : current.developerMode
+        const nextBridgeUrl =
+          typeof message.biometricBridgeUrl === 'string'
+            ? validateBiometricBridgeUrl(message.biometricBridgeUrl, nextDeveloperMode).toString()
+            : current.biometricBridgeUrl
+        const next: VaultPublicMeta = {
           ...current,
           ...(typeof message.autoLockMinutes === 'number' &&
           Number.isFinite(message.autoLockMinutes) &&
           message.autoLockMinutes > 0
             ? { autoLockMinutes: Math.min(1440, Math.max(1, Math.round(message.autoLockMinutes))) }
             : {}),
-          ...(typeof message.developerMode === 'boolean' ? { developerMode: message.developerMode } : {}),
+          developerMode: nextDeveloperMode,
+          biometricBridgeUrl: nextBridgeUrl,
+          ...(typeof message.requireBiometricForShare === 'boolean'
+            ? { requireBiometricForShare: message.requireBiometricForShare }
+            : {}),
+          ...(typeof message.requireFaceMatchForPortrait === 'boolean'
+            ? { requireFaceMatchForPortrait: message.requireFaceMatchForPortrait }
+            : {}),
         }
         await writeVaultMeta(storage, next)
         if (await readSessionDekRaw(storage)) {

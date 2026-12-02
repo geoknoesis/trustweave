@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
+  DEFAULT_BIOMETRIC_BRIDGE_URL,
+  generateBiometricSaltB64u,
+  runBiometricBridge,
+  validateBiometricBridgeUrl,
+} from '../lib/biometricAuth'
+import {
   extractDisplayClaims,
   shortDidFingerprint,
   type CredentialFormat,
@@ -10,6 +16,7 @@ import {
   type BackupRestoreResult,
   type WalletStateSnapshot,
 } from '../lib/messages'
+import { extractPortraitFromCredential } from '../lib/portraitExtract'
 import type { ActivityEntry, StoredCredential } from '../lib/storage'
 import {
   decodeQrFromDataUrl,
@@ -179,6 +186,7 @@ export function PopupApp() {
   const [passphrase, setPassphrase] = useState('')
   const [confirmPassphrase, setConfirmPassphrase] = useState('')
   const [authBusy, setAuthBusy] = useState(false)
+  const [biometricUnlockBusy, setBiometricUnlockBusy] = useState(false)
   const [authError, setAuthError] = useState<string | null>(null)
   const [resetConfirmLocked, setResetConfirmLocked] = useState(false)
 
@@ -200,6 +208,11 @@ export function PopupApp() {
   // Settings tab state
   const [settingsBusy, setSettingsBusy] = useState(false)
   const [settingsError, setSettingsError] = useState<string | null>(null)
+  const [biometricBusy, setBiometricBusy] = useState(false)
+  const [biometricError, setBiometricError] = useState<string | null>(null)
+  const [biometricStatus, setBiometricStatus] = useState<string | null>(null)
+  const [bridgeUrlInput, setBridgeUrlInput] = useState(DEFAULT_BIOMETRIC_BRIDGE_URL)
+  const [bridgeUrlSaved, setBridgeUrlSaved] = useState(false)
   const [exportPass, setExportPass] = useState('')
   const [exportPassConfirm, setExportPassConfirm] = useState('')
   const [exportBusy, setExportBusy] = useState(false)
@@ -250,6 +263,12 @@ export function PopupApp() {
       unlockInputRef.current?.focus()
     }
   }, [state?.meta.initialized, state?.unlocked])
+
+  useEffect(() => {
+    if (state?.meta.biometricBridgeUrl) {
+      setBridgeUrlInput(state.meta.biometricBridgeUrl)
+    }
+  }, [state?.meta.biometricBridgeUrl])
 
   const copyText = useCallback(async (text: string, key: string) => {
     try {
@@ -304,6 +323,49 @@ export function PopupApp() {
       setAuthError(err instanceof Error ? err.message : 'Incorrect passphrase.')
     } finally {
       setAuthBusy(false)
+    }
+  }
+
+  const handleBiometricUnlock = async () => {
+    if (
+      !state?.meta.biometricEnabled ||
+      !state.meta.biometricPrfSupported ||
+      !state.meta.biometricCredentialId ||
+      !state.meta.biometricSaltB64u
+    ) {
+      return
+    }
+    setAuthError(null)
+    setBiometricUnlockBusy(true)
+    try {
+      const res = await runBiometricBridge({
+        mode: 'authenticate',
+        bridgeUrl: state.meta.biometricBridgeUrl,
+        saltB64u: state.meta.biometricSaltB64u,
+        credentialId: state.meta.biometricCredentialId,
+        allowHttp: state.meta.developerMode,
+      })
+      if (!res.ok) {
+        setAuthError(res.error || 'Biometric unlock was cancelled or failed.')
+        return
+      }
+      if (!res.prfKeyB64u) {
+        setAuthError(
+          'Your authenticator did not return a PRF unlock key. Unlock with your vault passphrase instead.',
+        )
+        return
+      }
+      const next = await sendWalletMessage({
+        type: 'VAULT_UNLOCK_BIOMETRIC',
+        prfKeyB64u: res.prfKeyB64u,
+      })
+      setState(next)
+      setPassphrase('')
+      setResetConfirmLocked(false)
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Biometric unlock failed.')
+    } finally {
+      setBiometricUnlockBusy(false)
     }
   }
 
@@ -578,16 +640,100 @@ export function PopupApp() {
   const handleUpdateSettings = async (patch: {
     autoLockMinutes?: number
     developerMode?: boolean
+    biometricBridgeUrl?: string
+    requireBiometricForShare?: boolean
+    requireFaceMatchForPortrait?: boolean
   }) => {
     setSettingsBusy(true)
     setSettingsError(null)
     try {
       const next = await sendWalletMessage({ type: 'VAULT_UPDATE_SETTINGS', ...patch })
       setState(next)
+      return true
     } catch (err) {
       setSettingsError(err instanceof Error ? err.message : 'Failed to update settings.')
+      return false
     } finally {
       setSettingsBusy(false)
+    }
+  }
+
+  const handleEnableBiometric = async () => {
+    if (!state) return
+    setBiometricError(null)
+    setBiometricStatus(null)
+    setBiometricBusy(true)
+    try {
+      const saltB64u = generateBiometricSaltB64u()
+      const res = await runBiometricBridge({
+        mode: 'register',
+        bridgeUrl: state.meta.biometricBridgeUrl,
+        saltB64u,
+        allowHttp: state.meta.developerMode,
+      })
+      if (!res.ok || !res.credentialId) {
+        setBiometricError(res.error || 'Windows Hello / Touch ID setup was cancelled or failed.')
+        return
+      }
+      const prfSupported = Boolean(res.prfSupported && res.prfKeyB64u)
+      const next = await sendWalletMessage({
+        type: 'VAULT_ENROLL_BIOMETRIC',
+        credentialId: res.credentialId,
+        prfSupported,
+        prfKeyB64u: res.prfKeyB64u,
+        saltB64u,
+        rpId: res.rpId,
+        bridgeUrl: state.meta.biometricBridgeUrl,
+      })
+      setState(next)
+      setBiometricStatus(
+        prfSupported
+          ? 'Windows Hello / Touch ID enabled for vault unlock and share confirmation.'
+          : 'Windows Hello / Touch ID enabled for share approval (authenticator did not support PRF vault unlock).',
+      )
+    } catch (err) {
+      setBiometricError(
+        err instanceof Error ? err.message : 'Failed to enable Windows Hello / Touch ID.',
+      )
+    } finally {
+      setBiometricBusy(false)
+    }
+  }
+
+  const handleDisableBiometric = async () => {
+    setBiometricError(null)
+    setBiometricStatus(null)
+    setBiometricBusy(true)
+    try {
+      const next = await sendWalletMessage({ type: 'VAULT_DISABLE_BIOMETRIC' })
+      setState(next)
+      setBiometricStatus('Windows Hello / Touch ID disabled.')
+    } catch (err) {
+      setBiometricError(
+        err instanceof Error ? err.message : 'Failed to disable Windows Hello / Touch ID.',
+      )
+    } finally {
+      setBiometricBusy(false)
+    }
+  }
+
+  const handleSaveBridgeUrl = async (urlToSave: string) => {
+    if (!state) return
+    setBiometricError(null)
+    setBiometricStatus(null)
+    setBridgeUrlSaved(false)
+    let normalized: string
+    try {
+      normalized = validateBiometricBridgeUrl(urlToSave, state.meta.developerMode).toString()
+    } catch (err) {
+      setBiometricError(err instanceof Error ? err.message : 'Invalid biometric bridge URL.')
+      return
+    }
+    const ok = await handleUpdateSettings({ biometricBridgeUrl: normalized })
+    if (ok) {
+      setBridgeUrlInput(normalized)
+      setBridgeUrlSaved(true)
+      window.setTimeout(() => setBridgeUrlSaved(false), 2000)
     }
   }
 
@@ -729,6 +875,15 @@ export function PopupApp() {
     )
   }, [selectedCredential])
 
+  const selectedPortrait = useMemo(() => {
+    if (!selectedCredential) return null
+    return extractPortraitFromCredential(
+      selectedCredential.credential,
+      selectedCredential.format,
+      { allowHttp: state?.meta.developerMode },
+    )
+  }, [selectedCredential, state?.meta.developerMode])
+
   // ---------------------------------------------------------------------------
   // Loading / Fatal Error
   // ---------------------------------------------------------------------------
@@ -846,13 +1001,24 @@ export function PopupApp() {
   // ---------------------------------------------------------------------------
 
   if (!state.unlocked) {
+    const canBiometricUnlock = Boolean(
+      state.meta.biometricEnabled &&
+        state.meta.biometricPrfSupported &&
+        state.meta.biometricCredentialId &&
+        state.meta.biometricSaltB64u,
+    )
+
     return (
       <main className="tw-center-screen">
         <div className="tw-col" style={{ alignItems: 'center', textAlign: 'center' }}>
           <img src="./icons/icon-48.png" alt="TrustWeave logo" width={48} height={48} style={{ borderRadius: 12 }} />
           <div>
             <h1 className="tw-heading">TrustWeave Wallet</h1>
-            <p className="tw-subheading">Enter your passphrase to unlock</p>
+            <p className="tw-subheading">
+              {canBiometricUnlock
+                ? 'Unlock with Windows Hello / Touch ID or passphrase'
+                : 'Enter your passphrase to unlock'}
+            </p>
           </div>
         </div>
 
@@ -861,6 +1027,52 @@ export function PopupApp() {
             <div className="tw-alert tw-alert-danger" role="alert">
               {authError}
             </div>
+          )}
+
+          {canBiometricUnlock && (
+            <>
+              <button
+                type="button"
+                className="tw-btn tw-btn-primary tw-btn-full tw-biometric-btn"
+                onClick={() => void handleBiometricUnlock()}
+                disabled={biometricUnlockBusy || authBusy}
+              >
+                {biometricUnlockBusy ? (
+                  <>
+                    <span className="tw-spinner" />
+                    Verifying biometrics…
+                  </>
+                ) : (
+                  <>
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4" />
+                      <path d="M14 13.12c0 2.38 0 6.38-1 8.88" />
+                      <path d="M17.29 21.02c.12-.6.43-2.3.5-3.02" />
+                      <path d="M2 12a10 10 0 0 1 18-6" />
+                      <path d="M2 16h.01" />
+                      <path d="M21.8 16c.2-2 .131-5.354 0-6" />
+                      <path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2" />
+                      <path d="M8.65 22c.21-.66.45-1.32.57-2" />
+                      <path d="M9 6.8a6 6 0 0 1 9 5.2v2" />
+                    </svg>
+                    Unlock with Windows Hello / Touch ID
+                  </>
+                )}
+              </button>
+              <div className="tw-or-divider" aria-hidden="true">
+                <span>or unlock with passphrase</span>
+              </div>
+            </>
           )}
 
           <form className="tw-col" onSubmit={handleUnlockVault}>
@@ -877,12 +1089,16 @@ export function PopupApp() {
                 placeholder="Enter passphrase"
                 value={passphrase}
                 onChange={(e) => setPassphrase(e.target.value)}
-                autoFocus
-                disabled={authBusy}
+                autoFocus={!canBiometricUnlock}
+                disabled={authBusy || biometricUnlockBusy}
               />
             </div>
 
-            <button type="submit" className="tw-btn tw-btn-primary tw-btn-full" disabled={authBusy}>
+            <button
+              type="submit"
+              className={`tw-btn ${canBiometricUnlock ? 'tw-btn-secondary' : 'tw-btn-primary'} tw-btn-full`}
+              disabled={authBusy || biometricUnlockBusy}
+            >
               {authBusy ? (
                 <>
                   <span className="tw-spinner" />
@@ -1146,11 +1362,20 @@ export function PopupApp() {
             </div>
 
             <div className="tw-card tw-col">
-              <div>
-                <h2 className="tw-heading">{selectedCredential.preview.title}</h2>
-                {selectedCredential.preview.subtitle && (
-                  <p className="tw-subheading">{selectedCredential.preview.subtitle}</p>
+              <div className={selectedPortrait ? 'tw-row' : undefined} style={selectedPortrait ? { alignItems: 'center', gap: 12 } : undefined}>
+                {selectedPortrait && (
+                  <img
+                    src={selectedPortrait}
+                    alt={`${selectedCredential.preview.title} portrait`}
+                    className="tw-portrait-thumb"
+                  />
                 )}
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <h2 className="tw-heading">{selectedCredential.preview.title}</h2>
+                  {selectedCredential.preview.subtitle && (
+                    <p className="tw-subheading">{selectedCredential.preview.subtitle}</p>
+                  )}
+                </div>
               </div>
 
               {selectedCredential.signatureVerified ? (
@@ -1490,6 +1715,186 @@ export function PopupApp() {
                   Developer Mode is active. Turn it off when using production issuers and verifiers.
                 </div>
               )}
+            </section>
+
+            {/* Biometric & Facial Recognition */}
+            <section className="tw-card tw-col">
+              <h2 className="tw-section-title" style={{ margin: 0 }}>
+                Biometric &amp; Facial Recognition
+              </h2>
+
+              {biometricError && (
+                <div className="tw-alert tw-alert-danger" role="alert">
+                  {biometricError}
+                </div>
+              )}
+
+              {biometricStatus && (
+                <div className="tw-alert tw-alert-success" role="status">
+                  {biometricStatus}
+                </div>
+              )}
+
+              <div className="tw-col-sm">
+                <div className="tw-row-between" style={{ flexWrap: 'wrap' }}>
+                  <span className="tw-label">Windows Hello / Touch ID</span>
+                  {state.meta.biometricEnabled ? (
+                    state.meta.biometricPrfSupported ? (
+                      <span className="tw-badge tw-badge-success">Active (PRF unlock + approval)</span>
+                    ) : (
+                      <span className="tw-badge tw-badge-indigo">Active (Approval gate only)</span>
+                    )
+                  ) : (
+                    <span className="tw-badge tw-badge-neutral">Off</span>
+                  )}
+                </div>
+
+                {state.meta.biometricEnabled ? (
+                  <div className="tw-row-between" style={{ marginTop: 4 }}>
+                    <p className="tw-hint" style={{ flex: 1 }}>
+                      {state.meta.biometricPrfSupported
+                        ? 'Unlock your vault and approve shares with your OS biometric authenticator.'
+                        : 'Authenticator supports approval confirmation. Passphrase is still required to unlock.'}
+                    </p>
+                    <button
+                      type="button"
+                      className="tw-btn tw-btn-danger tw-btn-sm"
+                      onClick={() => void handleDisableBiometric()}
+                      disabled={biometricBusy || settingsBusy}
+                    >
+                      {biometricBusy ? 'Disabling…' : 'Disable'}
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <p className="tw-hint">
+                      Enroll your OS biometric passkey (Windows Hello or Touch ID) for faster vault
+                      unlock and presentation approval.
+                    </p>
+                    <button
+                      type="button"
+                      className="tw-btn tw-btn-primary tw-btn-full tw-biometric-btn"
+                      style={{ marginTop: 4 }}
+                      onClick={() => void handleEnableBiometric()}
+                      disabled={biometricBusy || settingsBusy}
+                    >
+                      {biometricBusy ? (
+                        <>
+                          <span className="tw-spinner" />
+                          Enrolling biometrics…
+                        </>
+                      ) : (
+                        'Enable Windows Hello / Touch ID'
+                      )}
+                    </button>
+                  </>
+                )}
+              </div>
+
+              <hr className="tw-divider" />
+
+              <div className="tw-row-between">
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div className="tw-label" id="require-biometric-share-label">
+                    Require Windows Hello / Touch ID before sharing
+                  </div>
+                  <p className="tw-hint">
+                    {state.meta.biometricEnabled
+                      ? 'Confirm OS biometrics before presenting credentials.'
+                      : 'Enable Windows Hello / Touch ID above to turn this on.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={state.meta.requireBiometricForShare}
+                  aria-labelledby="require-biometric-share-label"
+                  className="tw-switch"
+                  disabled={settingsBusy || biometricBusy || !state.meta.biometricEnabled}
+                  onClick={() =>
+                    void handleUpdateSettings({
+                      requireBiometricForShare: !state.meta.requireBiometricForShare,
+                    })
+                  }
+                >
+                  <span className="tw-switch-thumb" />
+                </button>
+              </div>
+
+              <hr className="tw-divider" />
+
+              <div className="tw-row-between">
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div className="tw-label" id="require-face-match-label">
+                    Require webcam face match for portrait credentials
+                  </div>
+                  <p className="tw-hint">
+                    Matches live webcam against credential photo 100% on-device before sharing.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={state.meta.requireFaceMatchForPortrait}
+                  aria-labelledby="require-face-match-label"
+                  className="tw-switch"
+                  disabled={settingsBusy || biometricBusy}
+                  onClick={() =>
+                    void handleUpdateSettings({
+                      requireFaceMatchForPortrait: !state.meta.requireFaceMatchForPortrait,
+                    })
+                  }
+                >
+                  <span className="tw-switch-thumb" />
+                </button>
+              </div>
+
+              <details className="tw-details tw-details-neutral" style={{ marginTop: 4 }}>
+                <summary>Advanced: Biometric bridge URL</summary>
+                <div className="tw-col">
+                  <div className="tw-field">
+                    <label className="tw-label" htmlFor="biometric-bridge-url">
+                      Biometric bridge URL
+                    </label>
+                    <input
+                      id="biometric-bridge-url"
+                      type="url"
+                      className="tw-input"
+                      placeholder={DEFAULT_BIOMETRIC_BRIDGE_URL}
+                      value={bridgeUrlInput}
+                      onChange={(e) => {
+                        setBridgeUrlInput(e.target.value)
+                        setBridgeUrlSaved(false)
+                      }}
+                      disabled={settingsBusy || biometricBusy}
+                    />
+                    <p className="tw-hint">
+                      HTTPS WebAuthn PRF bridge (defaults to{' '}
+                      <code>{DEFAULT_BIOMETRIC_BRIDGE_URL}</code>).
+                    </p>
+                  </div>
+                  <div className="tw-row">
+                    <button
+                      type="button"
+                      className="tw-btn tw-btn-secondary tw-btn-sm"
+                      onClick={() => void handleSaveBridgeUrl(bridgeUrlInput)}
+                      disabled={settingsBusy || biometricBusy || !bridgeUrlInput.trim()}
+                    >
+                      {bridgeUrlSaved ? 'Saved ✓' : 'Save'}
+                    </button>
+                    {state.meta.biometricBridgeUrl !== DEFAULT_BIOMETRIC_BRIDGE_URL && (
+                      <button
+                        type="button"
+                        className="tw-btn tw-btn-ghost tw-btn-sm"
+                        onClick={() => void handleSaveBridgeUrl(DEFAULT_BIOMETRIC_BRIDGE_URL)}
+                        disabled={settingsBusy || biometricBusy}
+                      >
+                        Reset Default
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </details>
             </section>
 
             {/* Trusted Issuers */}

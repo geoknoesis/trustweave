@@ -9,12 +9,18 @@
  *    (`tw.pending.approval.v1`).
  */
 import type { CredentialFormat, IssuerTrustSource, ClaimRow } from './credentialVerify'
-import type { EncryptedVaultEnvelope, WrappedDekEnvelope } from './vaultCrypto'
+import type {
+  EncryptedVaultEnvelope,
+  WrappedDekEnvelope,
+  WrappedDekPrfEnvelope,
+} from './vaultCrypto'
 import type { PresentationRequestParams, VerifierIdentityAssessment } from './presentation'
+import { DEFAULT_BIOMETRIC_BRIDGE_URL } from './biometricAuth'
 
 export const STORAGE_KEYS = {
   VAULT_ENC: 'tw.vault.enc.v1',
   VAULT_DEK: 'tw.vault.dek.v1',
+  VAULT_DEK_BIOMETRIC: 'tw.vault.dek.biometric.v1',
   VAULT_META: 'tw.vault.meta.v1',
   SESSION_DEK: 'tw.session.dek.v1',
   PENDING_APPROVAL: 'tw.pending.approval.v1',
@@ -86,12 +92,25 @@ export interface VaultPublicMeta {
   initialized: boolean
   autoLockMinutes: number
   developerMode: boolean
+  biometricEnabled: boolean
+  biometricPrfSupported: boolean
+  biometricCredentialId?: string
+  biometricSaltB64u?: string
+  biometricRpId?: string
+  biometricBridgeUrl: string
+  requireBiometricForShare: boolean
+  requireFaceMatchForPortrait: boolean
 }
 
 export const DEFAULT_VAULT_META: VaultPublicMeta = {
   initialized: false,
   autoLockMinutes: DEFAULT_AUTO_LOCK_MINUTES,
   developerMode: false,
+  biometricEnabled: false,
+  biometricPrfSupported: false,
+  biometricBridgeUrl: DEFAULT_BIOMETRIC_BRIDGE_URL,
+  requireBiometricForShare: false,
+  requireFaceMatchForPortrait: false,
 }
 
 export interface PendingClaimApproval {
@@ -216,6 +235,23 @@ export async function readVaultMeta(storage: ExtensionStorageAdapter): Promise<V
         ? raw.autoLockMinutes
         : DEFAULT_AUTO_LOCK_MINUTES,
     developerMode: Boolean(raw?.developerMode),
+    biometricEnabled: Boolean(raw?.biometricEnabled),
+    biometricPrfSupported: Boolean(raw?.biometricPrfSupported),
+    ...(typeof raw?.biometricCredentialId === 'string' && raw.biometricCredentialId.length > 0
+      ? { biometricCredentialId: raw.biometricCredentialId }
+      : {}),
+    ...(typeof raw?.biometricSaltB64u === 'string' && raw.biometricSaltB64u.length > 0
+      ? { biometricSaltB64u: raw.biometricSaltB64u }
+      : {}),
+    ...(typeof raw?.biometricRpId === 'string' && raw.biometricRpId.length > 0
+      ? { biometricRpId: raw.biometricRpId }
+      : {}),
+    biometricBridgeUrl:
+      typeof raw?.biometricBridgeUrl === 'string' && raw.biometricBridgeUrl.trim().length > 0
+        ? raw.biometricBridgeUrl.trim()
+        : DEFAULT_BIOMETRIC_BRIDGE_URL,
+    requireBiometricForShare: Boolean(raw?.requireBiometricForShare),
+    requireFaceMatchForPortrait: Boolean(raw?.requireFaceMatchForPortrait),
   }
 }
 
@@ -238,6 +274,26 @@ export async function writeWrappedDek(
   wrapped: WrappedDekEnvelope,
 ): Promise<void> {
   await storage.local.set({ [STORAGE_KEYS.VAULT_DEK]: wrapped })
+}
+
+export async function readBiometricWrappedDek(
+  storage: ExtensionStorageAdapter,
+): Promise<WrappedDekPrfEnvelope | null> {
+  const res = await storage.local.get(STORAGE_KEYS.VAULT_DEK_BIOMETRIC)
+  return (res[STORAGE_KEYS.VAULT_DEK_BIOMETRIC] as WrappedDekPrfEnvelope | undefined) ?? null
+}
+
+export async function writeBiometricWrappedDek(
+  storage: ExtensionStorageAdapter,
+  wrapped: WrappedDekPrfEnvelope,
+): Promise<void> {
+  await storage.local.set({ [STORAGE_KEYS.VAULT_DEK_BIOMETRIC]: wrapped })
+}
+
+export async function clearBiometricWrappedDek(
+  storage: ExtensionStorageAdapter,
+): Promise<void> {
+  await storage.local.remove(STORAGE_KEYS.VAULT_DEK_BIOMETRIC)
 }
 
 export async function readEncryptedVault(

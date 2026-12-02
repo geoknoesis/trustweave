@@ -1,8 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import { createWalletController } from '../background/serviceWorker'
-import { canonicalDidKeyKid, generateEd25519KeyPair, publicKeyToDidKey } from '../lib/crypto'
+import {
+  DEFAULT_BIOMETRIC_BRIDGE_URL,
+  generateBiometricSaltB64u,
+} from '../lib/biometricAuth'
+import {
+  b64uEncode,
+  canonicalDidKeyKid,
+  generateEd25519KeyPair,
+  publicKeyToDidKey,
+} from '../lib/crypto'
 import { issueSdJwtVc } from '../lib/sdjwt'
-import { createMemoryStorageAdapter, STORAGE_KEYS } from '../lib/storage'
+import { createMemoryStorageAdapter, readVaultMeta, STORAGE_KEYS } from '../lib/storage'
 
 const NOW = 1_780_000_000
 const TEST_ITERATIONS = 10_000
@@ -302,5 +311,175 @@ describe('background service worker wallet controller', () => {
 
     const resetRes = await controller.handleMessage({ type: 'VAULT_RESET' })
     expect(resetRes.ok && !resetRes.data.meta.initialized && !resetRes.data.unlocked).toBe(true)
+  })
+
+  it('supports WebAuthn PRF biometric enrollment, lock/unlock, settings, disable, and reset', async () => {
+    const storage = createMemoryStorageAdapter()
+    let autoLockScheduled = 0
+
+    // Verify backward-compatible metadata backfill for legacy vaults missing biometric fields
+    await storage.local.set({
+      [STORAGE_KEYS.VAULT_META]: {
+        initialized: false,
+        autoLockMinutes: 20,
+        developerMode: false,
+      },
+    })
+    const backfilled = await readVaultMeta(storage)
+    expect(backfilled).toEqual({
+      initialized: false,
+      autoLockMinutes: 20,
+      developerMode: false,
+      biometricEnabled: false,
+      biometricPrfSupported: false,
+      biometricBridgeUrl: DEFAULT_BIOMETRIC_BRIDGE_URL,
+      requireBiometricForShare: false,
+      requireFaceMatchForPortrait: false,
+    })
+
+    const controller = createWalletController({
+      storage,
+      pbkdf2Iterations: TEST_ITERATIONS,
+      nowEpochSeconds: () => NOW,
+      scheduleAutoLock: () => {
+        autoLockScheduled += 1
+      },
+    })
+
+    // Create vault
+    const created = await controller.handleMessage({
+      type: 'VAULT_CREATE',
+      passphrase: 'recovery-passphrase-1',
+    })
+    expect(created.ok).toBe(true)
+    if (!created.ok) throw new Error(created.error)
+    const holderDid = created.data.holderDid
+
+    // Generate simulated WebAuthn PRF key + salt
+    const prfBytes = new Uint8Array(32)
+    globalThis.crypto.getRandomValues(prfBytes)
+    const prfKeyB64u = b64uEncode(prfBytes)
+    const wrongPrfBytes = new Uint8Array(prfBytes)
+    wrongPrfBytes[0] ^= 0xff
+    const wrongPrfKeyB64u = b64uEncode(wrongPrfBytes)
+    const saltB64u = generateBiometricSaltB64u()
+
+    // Enroll biometric with PRF support
+    const enrollRes = await controller.handleMessage({
+      type: 'VAULT_ENROLL_BIOMETRIC',
+      credentialId: 'webauthn-cred-01',
+      prfSupported: true,
+      prfKeyB64u,
+      saltB64u,
+      rpId: 'd1ed4xpcyzesiv.cloudfront.net',
+      bridgeUrl: DEFAULT_BIOMETRIC_BRIDGE_URL,
+    })
+    expect(enrollRes.ok).toBe(true)
+    if (!enrollRes.ok) throw new Error(enrollRes.error)
+    expect(enrollRes.data.meta.biometricEnabled).toBe(true)
+    expect(enrollRes.data.meta.biometricPrfSupported).toBe(true)
+    expect(enrollRes.data.meta.biometricCredentialId).toBe('webauthn-cred-01')
+    expect(enrollRes.data.meta.biometricSaltB64u).toBe(saltB64u)
+    expect(enrollRes.data.meta.biometricRpId).toBe('d1ed4xpcyzesiv.cloudfront.net')
+    expect(enrollRes.data.activity[0]?.title).toMatch(/Enabled OS biometric/i)
+
+    // Verify wrapped biometric DEK exists in local storage
+    const storedBioDek = await storage.local.get(STORAGE_KEYS.VAULT_DEK_BIOMETRIC)
+    expect(storedBioDek[STORAGE_KEYS.VAULT_DEK_BIOMETRIC]).toBeDefined()
+
+    // Update biometric & face-match settings; reject insecure HTTP bridge URL without developerMode
+    const badUrlRes = await controller.handleMessage({
+      type: 'VAULT_UPDATE_SETTINGS',
+      biometricBridgeUrl: 'http://localhost:3000/wallet-biometric',
+    })
+    expect(badUrlRes.ok).toBe(false)
+
+    const settingsRes = await controller.handleMessage({
+      type: 'VAULT_UPDATE_SETTINGS',
+      developerMode: true,
+      biometricBridgeUrl: 'http://localhost:3000/wallet-biometric',
+      requireBiometricForShare: true,
+      requireFaceMatchForPortrait: true,
+    })
+    expect(settingsRes.ok).toBe(true)
+    if (!settingsRes.ok) throw new Error(settingsRes.error)
+    expect(settingsRes.data.meta.biometricBridgeUrl).toBe('http://localhost:3000/wallet-biometric')
+    expect(settingsRes.data.meta.requireBiometricForShare).toBe(true)
+    expect(settingsRes.data.meta.requireFaceMatchForPortrait).toBe(true)
+
+    // Lock vault
+    const lockRes = await controller.handleMessage({ type: 'VAULT_LOCK' })
+    expect(lockRes.ok && !lockRes.data.unlocked).toBe(true)
+
+    // Enrolling or disabling while locked must fail closed
+    const lockedEnroll = await controller.handleMessage({
+      type: 'VAULT_ENROLL_BIOMETRIC',
+      credentialId: 'c',
+      prfSupported: false,
+      saltB64u,
+    })
+    expect(lockedEnroll.ok).toBe(false)
+    const lockedDisable = await controller.handleMessage({ type: 'VAULT_DISABLE_BIOMETRIC' })
+    expect(lockedDisable.ok).toBe(false)
+
+    // Wrong PRF key fails closed and leaves vault locked
+    const badPrfUnlock = await controller.handleMessage({
+      type: 'VAULT_UNLOCK_BIOMETRIC',
+      prfKeyB64u: wrongPrfKeyB64u,
+    })
+    expect(badPrfUnlock.ok).toBe(false)
+    const stillLocked = await controller.handleMessage({ type: 'VAULT_GET_STATE' })
+    expect(stillLocked.ok && !stillLocked.data.unlocked).toBe(true)
+
+    // Correct PRF key unlocks vault cleanly and refreshes auto-lock
+    const beforeAutoLock = autoLockScheduled
+    const goodPrfUnlock = await controller.handleMessage({
+      type: 'VAULT_UNLOCK_BIOMETRIC',
+      prfKeyB64u,
+    })
+    expect(goodPrfUnlock.ok).toBe(true)
+    if (!goodPrfUnlock.ok) throw new Error(goodPrfUnlock.error)
+    expect(goodPrfUnlock.data.unlocked).toBe(true)
+    expect(goodPrfUnlock.data.holderDid).toBe(holderDid)
+    expect(autoLockScheduled).toBeGreaterThan(beforeAutoLock)
+
+    // Disable biometric: deletes wrapped key, clears biometric flags & requireBiometricForShare
+    const disableRes = await controller.handleMessage({ type: 'VAULT_DISABLE_BIOMETRIC' })
+    expect(disableRes.ok).toBe(true)
+    if (!disableRes.ok) throw new Error(disableRes.error)
+    expect(disableRes.data.meta.biometricEnabled).toBe(false)
+    expect(disableRes.data.meta.biometricPrfSupported).toBe(false)
+    expect(disableRes.data.meta.biometricCredentialId).toBeUndefined()
+    expect(disableRes.data.meta.biometricSaltB64u).toBeUndefined()
+    expect(disableRes.data.meta.requireBiometricForShare).toBe(false)
+
+    const clearedBioDek = await storage.local.get(STORAGE_KEYS.VAULT_DEK_BIOMETRIC)
+    expect(clearedBioDek[STORAGE_KEYS.VAULT_DEK_BIOMETRIC]).toBeUndefined()
+
+    // Lock and verify biometric unlock now fails closed, while recovery passphrase still unlocks
+    await controller.handleMessage({ type: 'VAULT_LOCK' })
+    const unlockAfterDisable = await controller.handleMessage({
+      type: 'VAULT_UNLOCK_BIOMETRIC',
+      prfKeyB64u,
+    })
+    expect(unlockAfterDisable.ok).toBe(false)
+
+    const passphraseRecovery = await controller.handleMessage({
+      type: 'VAULT_UNLOCK',
+      passphrase: 'recovery-passphrase-1',
+    })
+    expect(passphraseRecovery.ok && passphraseRecovery.data.unlocked).toBe(true)
+
+    // Re-enroll and confirm VAULT_RESET deletes VAULT_DEK_BIOMETRIC
+    await controller.handleMessage({
+      type: 'VAULT_ENROLL_BIOMETRIC',
+      credentialId: 'webauthn-cred-02',
+      prfSupported: true,
+      prfKeyB64u,
+      saltB64u,
+    })
+    await controller.handleMessage({ type: 'VAULT_RESET' })
+    const afterReset = await storage.local.get(STORAGE_KEYS.VAULT_DEK_BIOMETRIC)
+    expect(afterReset[STORAGE_KEYS.VAULT_DEK_BIOMETRIC]).toBeUndefined()
   })
 })

@@ -15,6 +15,8 @@
  *      selective disclosure (`Requested` claims disclosed, optional claim withheld)
  *      and verifier signature verification (`Verified`)
  *   7. OpenID4VP Decline (`error=access_denied`) + Encrypted Backup Export & Restore
+ *   8. OS Biometric (WebAuthn PRF bridge) Enroll -> Lock -> Passwordless Biometric Unlock
+ *      + Persisted Biometric Share Gate & On-Device Webcam Face-Match Settings
  */
 
 import http from 'node:http'
@@ -188,6 +190,7 @@ async function startMockServer() {
   const tokens = new Map()
   const receivedPresentations = []
   const receivedDeclines = []
+  const biometricCalls = []
   const vpNonce1 = 'nonce-vp-verify-001'
   const vpNonce2 = 'nonce-vp-decline-002'
 
@@ -407,6 +410,50 @@ async function startMockServer() {
         return
       }
 
+      // 8. Local WebAuthn PRF Biometric Bridge Mock (`/wallet-biometric`)
+      if (url.pathname === '/wallet-biometric') {
+        const mode = url.searchParams.get('mode') === 'authenticate' ? 'authenticate' : 'register'
+        const requestId = url.searchParams.get('requestId') || ''
+        const salt = url.searchParams.get('salt') || ''
+        const credentialId = url.searchParams.get('credentialId') || 'mock-biometric-cred-001'
+        const openerOrigin = url.searchParams.get('openerOrigin') || ''
+        const prfKeyB64u = b64uEncode(sha256(Buffer.from(`mock-prf:${salt}`, 'utf8')))
+
+        biometricCalls.push({ mode, requestId, credentialId, openerOrigin })
+
+        const payload = {
+          type: 'TRUSTWEAVE_BIOMETRIC_RESULT',
+          requestId,
+          mode,
+          ok: true,
+          credentialId,
+          prfSupported: true,
+          prfKeyB64u,
+          uvVerified: true,
+          rpId: '127.0.0.1',
+          origin: baseUrl,
+        }
+
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+        res.end(`<!doctype html>
+<html>
+  <head><title>Mock Biometric Bridge</title></head>
+  <body>
+    <p>Simulating WebAuthn PRF biometric verification…</p>
+    <script>
+      (function () {
+        const targetOrigin = ${JSON.stringify(openerOrigin)};
+        const payload = ${JSON.stringify(payload)};
+        if (window.opener && targetOrigin) {
+          window.opener.postMessage(payload, targetOrigin);
+        }
+      })();
+    </script>
+  </body>
+</html>`)
+        return
+      }
+
       res.writeHead(404)
       res.end('Not found')
     } catch (err) {
@@ -437,6 +484,7 @@ async function startMockServer() {
     sdJwtOfferUri,
     receivedPresentations,
     receivedDeclines,
+    biometricCalls,
     close: () => new Promise((resolve) => server.close(resolve)),
   }
 }
@@ -503,7 +551,7 @@ async function run() {
     }
     const extId = new URL(sw.url()).host
     assert(extId && extId.length > 10, `Expected valid extension ID, got ${extId}`)
-    console.log(`✓ [1/7] MV3 Service Worker loaded (extensionId=${extId})`)
+    console.log(`✓ [1/8] MV3 Service Worker loaded (extensionId=${extId})`)
 
     // 2. Open Popup -> Create Vault -> Lock -> Wrong Passphrase -> Unlock
     const popup = await context.newPage()
@@ -528,7 +576,7 @@ async function run() {
     await popup.getByRole('tab', { name: 'Settings' }).click()
     const didText = await popup.locator('.tw-mono').first().textContent()
     assert(didText?.trim().startsWith('did:key:z6Mk'), `Expected Ed25519 did:key, got: ${didText}`)
-    console.log(`✓ [2/7] Vault create, lock/unlock, wrong-passphrase guard & holder DID (${didText.trim().slice(0, 26)}…)`)
+    console.log(`✓ [2/8] Vault create, lock/unlock, wrong-passphrase guard & holder DID (${didText.trim().slice(0, 26)}…)`)
 
     // 3. Verify HTTPS-only guard blocks http:// when Developer Mode is OFF
     await popup.getByRole('tab', { name: 'Scan' }).click()
@@ -536,7 +584,7 @@ async function run() {
     await popup.getByRole('button', { name: 'Continue' }).click()
     const httpErr = await popup.getByRole('alert').textContent({ timeout: 5_000 })
     assert(/unencrypted|developer mode|https/i.test(httpErr || ''), `Expected HTTPS-only block error, got: ${httpErr}`)
-    console.log(`✓ [3/7] HTTPS-only transport guard blocked http:// while Developer Mode is OFF`)
+    console.log(`✓ [3/8] HTTPS-only transport guard blocked http:// while Developer Mode is OFF`)
 
     // Enable Developer Mode for local 127.0.0.1 mock tests
     await popup.getByRole('tab', { name: 'Settings' }).click()
@@ -564,7 +612,7 @@ async function run() {
     await popup.getByRole('button', { name: /Employment Credential/i }).click()
     await popup.getByText(/Verified locally \(eddsa-jcs-2022\)/i).waitFor({ timeout: 5_000 })
     await popup.getByRole('button', { name: /Back to Wallet/i }).click()
-    console.log(`✓ [4/7] Claimed W3C VC 2.0 eddsa-jcs-2022 via /claim/<code> & verified locally in extension`)
+    console.log(`✓ [4/8] Claimed W3C VC 2.0 eddsa-jcs-2022 via /claim/<code> & verified locally in extension`)
 
     // 5. Direct `openid-credential-offer://` -> SD-JWT VC claim
     await popup.getByRole('tab', { name: 'Scan' }).click()
@@ -581,7 +629,7 @@ async function run() {
     await approveSdJwtPage.close()
 
     await popup.getByRole('tab', { name: /Wallet \(2\)/ }).waitFor({ timeout: 10_000 })
-    console.log(`✓ [5/7] Claimed SD-JWT VC via openid-credential-offer:// (2 credentials in vault)`)
+    console.log(`✓ [5/8] Claimed SD-JWT VC via openid-credential-offer:// (2 credentials in vault)`)
 
     // 6. Active Tab `<canvas>` QR decode (`content.js` + `jsqr`) -> OpenID4VP Selective Disclosure
     const verifierTab = await context.newPage()
@@ -645,7 +693,7 @@ async function run() {
     assert(disclosed.jobTitle === 'Staff Security Engineer', `Missing jobTitle: ${JSON.stringify(disclosed)}`)
     assert(disclosed.employerName === 'Acme Corp', `Missing employerName: ${JSON.stringify(disclosed)}`)
     assert(!('salaryBand' in disclosed), `Optional salaryBand should NOT be disclosed: ${JSON.stringify(disclosed)}`)
-    console.log(`✓ [6/7] Tab <canvas> QR decoded -> OpenID4VP selective disclosure verified (jobTitle + employerName disclosed, salaryBand withheld!)`)
+    console.log(`✓ [6/8] Tab <canvas> QR decoded -> OpenID4VP selective disclosure verified (jobTitle + employerName disclosed, salaryBand withheld!)`)
 
     // 7. OpenID4VP Decline (`error=access_denied`) + Encrypted Backup Export & Restore
     const declineUri = `openid4vp://?request_uri=${encodeURIComponent(`${mock.baseUrl}/oid4vp/request/req-decline`)}`
@@ -731,11 +779,87 @@ async function run() {
       }
     })
     assert(backupRes.exportedCount === 2 && backupRes.restoredCount === 2, `Expected 2 restored creds, got ${JSON.stringify(backupRes)}`)
-    console.log(`✓ [7/7] OpenID4VP Decline (error=access_denied) & AES-256-GCM Encrypted Backup Export/Restore + holder-key binding verified`)
+    console.log(`✓ [7/8] OpenID4VP Decline (error=access_denied) & AES-256-GCM Encrypted Backup Export/Restore + holder-key binding verified`)
+
+    // 8. OS Biometric (WebAuthn PRF Bridge) Enroll -> Lock -> Biometric Unlock + Settings Toggles Persistence
+    await popup.getByRole('tab', { name: 'Settings' }).click()
+    // Check 7 reset & recreated the vault, so re-enable Developer Mode to allow local http://127.0.0.1 bridge
+    const devSwitch = popup.getByRole('switch', { name: /developer mode/i })
+    if ((await devSwitch.getAttribute('aria-checked')) !== 'true') {
+      await devSwitch.click()
+      await popup.getByText(/Developer Mode is active/i).waitFor({ timeout: 5_000 })
+    }
+
+    // Configure local biometric bridge URL via Advanced collapsible
+    await popup.getByText('Advanced: Biometric bridge URL').click()
+    await popup.locator('#biometric-bridge-url').fill(`${mock.baseUrl}/wallet-biometric`)
+    await popup.getByRole('button', { name: /^Save$/i }).click()
+    await popup.getByRole('button', { name: /Saved/i }).waitFor({ timeout: 5_000 })
+
+    // Enroll Windows Hello / Touch ID via local mock PRF bridge
+    await popup.getByRole('button', { name: /Enable Windows Hello \/ Touch ID/i }).click()
+    await popup.getByText('Active (PRF unlock + approval)').waitFor({ timeout: 10_000 })
+
+    // Lock vault -> Unlock with Windows Hello / Touch ID (no passphrase!)
+    await popup.getByRole('button', { name: /lock wallet/i }).click()
+    const bioUnlockBtn = popup.getByRole('button', { name: /Unlock with Windows Hello \/ Touch ID/i })
+    await bioUnlockBtn.waitFor({ timeout: 5_000 })
+    await bioUnlockBtn.click()
+    await popup.getByRole('tab', { name: /Wallet \(0\)/ }).waitFor({ timeout: 10_000 })
+
+    // Enable Require Windows Hello / Touch ID before sharing & Require webcam face match for portrait credentials
+    await popup.getByRole('tab', { name: 'Settings' }).click()
+    const reqBioShareSwitch = popup.getByRole('switch', {
+      name: /Require Windows Hello \/ Touch ID before sharing/i,
+    })
+    const reqFaceMatchSwitch = popup.getByRole('switch', {
+      name: /Require webcam face match for portrait credentials/i,
+    })
+    await reqBioShareSwitch.click()
+    await popup
+      .locator('[role="switch"][aria-labelledby="require-biometric-share-label"][aria-checked="true"]')
+      .waitFor({ timeout: 5_000 })
+    await reqFaceMatchSwitch.click()
+    await popup
+      .locator('[role="switch"][aria-labelledby="require-face-match-label"][aria-checked="true"]')
+      .waitFor({ timeout: 5_000 })
+    assert(
+      (await reqBioShareSwitch.getAttribute('aria-checked')) === 'true',
+      'Expected requireBiometricForShare switch to be true',
+    )
+    assert(
+      (await reqFaceMatchSwitch.getAttribute('aria-checked')) === 'true',
+      'Expected requireFaceMatchForPortrait switch to be true',
+    )
+
+    // Reload popup and verify both toggles + biometric enrollment persisted cleanly
+    await popup.reload({ waitUntil: 'domcontentloaded' })
+    await popup.getByRole('tab', { name: 'Settings' }).click()
+    await popup.getByText('Active (PRF unlock + approval)').waitFor({ timeout: 5_000 })
+    assert(
+      (await popup
+        .getByRole('switch', { name: /Require Windows Hello \/ Touch ID before sharing/i })
+        .getAttribute('aria-checked')) === 'true',
+      'Expected requireBiometricForShare to persist across reload',
+    )
+    assert(
+      (await popup
+        .getByRole('switch', { name: /Require webcam face match for portrait credentials/i })
+        .getAttribute('aria-checked')) === 'true',
+      'Expected requireFaceMatchForPortrait to persist across reload',
+    )
+    assert(
+      mock.biometricCalls.some((c) => c.mode === 'register') &&
+        mock.biometricCalls.some((c) => c.mode === 'authenticate'),
+      `Expected both register & authenticate bridge calls, got: ${JSON.stringify(mock.biometricCalls)}`,
+    )
+    console.log(
+      `✓ [8/8] OS Biometric WebAuthn PRF enroll -> lock -> passwordless unlock & persisted share/face-match settings verified`,
+    )
 
     assert(pageErrors.length === 0, `Uncaught page errors:\n${pageErrors.join('\n')}`)
     assert(consoleErrors.length === 0, `Console errors:\n${consoleErrors.join('\n')}`)
-    console.log('\nALL 7 REAL-CHROMIUM MV3 EXTENSION E2E CHECKS PASSED (0 console errors, 0 page errors)!')
+    console.log('\nALL 8 REAL-CHROMIUM MV3 EXTENSION E2E CHECKS PASSED (0 console errors, 0 page errors)!')
   } finally {
     await context.close()
     await mock.close()

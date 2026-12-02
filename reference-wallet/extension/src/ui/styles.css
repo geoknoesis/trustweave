@@ -875,6 +875,188 @@ button:disabled {
   color: var(--tw-danger-text);
 }
 
+.tw-details-neutral[open] summary {
+  color: var(--tw-text);
+}
+
+/* ============================================================================
+   Biometrics, Portraits & On-Device Webcam Facial Recognition
+   ============================================================================ */
+
+.tw-biometric-btn {
+  padding: 10px 14px;
+  font-size: 13px;
+  box-shadow: var(--tw-shadow-xs);
+}
+
+.tw-or-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--tw-text-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  margin: 2px 0;
+}
+
+.tw-or-divider::before,
+.tw-or-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--tw-border);
+}
+
+.tw-portrait-thumb {
+  width: 56px;
+  height: 56px;
+  border-radius: 10px;
+  object-fit: cover;
+  border: 1px solid var(--tw-border-strong);
+  background: var(--tw-surface-muted);
+  flex-shrink: 0;
+}
+
+.tw-portrait-thumb-sm {
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1px solid var(--tw-border-strong);
+  background: var(--tw-surface-muted);
+  flex-shrink: 0;
+}
+
+.tw-face-panel {
+  border-color: var(--tw-primary-border);
+}
+
+.tw-face-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.tw-face-privacy {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  color: var(--tw-text-muted);
+  line-height: 1.35;
+}
+
+.tw-camera-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  max-height: 240px;
+  border-radius: var(--tw-radius-md);
+  overflow: hidden;
+  background: #0f172a;
+  border: 1px solid var(--tw-border-strong);
+}
+
+.tw-camera-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: scaleX(-1);
+  display: block;
+}
+
+.tw-face-oval-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  background: radial-gradient(
+    ellipse 34% 44% at 50% 50%,
+    transparent 98%,
+    rgba(15, 23, 42, 0.42) 100%
+  );
+}
+
+.tw-face-oval {
+  width: 48%;
+  height: 76%;
+  border-radius: 50%;
+  border: 2.5px dashed rgba(255, 255, 255, 0.88);
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.25);
+  transition: border-color 0.2s ease, border-style 0.2s ease, box-shadow 0.2s ease;
+}
+
+.tw-face-oval-centered {
+  border-style: solid;
+  border-color: #22c55e;
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.25);
+}
+
+.tw-face-oval-warn {
+  border-style: solid;
+  border-color: #ef4444;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.25);
+}
+
+.tw-face-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tw-face-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--tw-radius-sm);
+  font-size: 12.5px;
+  font-weight: 600;
+  border: 1px solid var(--tw-border);
+  background: var(--tw-surface-muted);
+  color: var(--tw-text-muted);
+}
+
+.tw-face-step-active {
+  background: var(--tw-primary-soft);
+  border-color: var(--tw-primary-border);
+  color: var(--tw-primary-text);
+}
+
+.tw-face-step-done {
+  background: var(--tw-success-bg);
+  border-color: var(--tw-success-border);
+  color: var(--tw-success-text);
+}
+
+.tw-face-step-pending {
+  opacity: 0.7;
+}
+
+.tw-face-step-num {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: rgba(15, 23, 42, 0.08);
+  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.tw-face-step-done .tw-face-step-num {
+  background: var(--tw-success-text);
+  color: #ffffff;
+}
+
+.tw-face-step-active .tw-face-step-num {
+  background: var(--tw-primary);
+  color: #ffffff;
+}
+
 /* File input button styling */
 .tw-file-label {
   display: inline-flex;

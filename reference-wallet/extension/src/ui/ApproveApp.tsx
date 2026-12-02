@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { runBiometricBridge } from '../lib/biometricAuth'
 import {
   extractDisplayClaims,
   humanClaimName,
   shortDidFingerprint,
   type CredentialFormat,
 } from '../lib/credentialVerify'
+import type { FaceMatchResult } from '../lib/faceMatch'
 import {
   sendWalletMessage,
   type ApprovalResolveClaimResult,
   type ApprovalResolveShareResult,
   type WalletStateSnapshot,
 } from '../lib/messages'
+import { extractPortraitFromCredential } from '../lib/portraitExtract'
 import { isClaimRequested } from '../lib/presentation'
 import type {
   PendingApproval,
@@ -18,6 +21,7 @@ import type {
   PendingShareApproval,
   StoredCredential,
 } from '../lib/storage'
+import { FaceVerificationPanel } from './FaceVerificationPanel'
 
 const INITIAL_CLAIM_PREVIEW_COUNT = 6
 
@@ -72,6 +76,7 @@ export function ApproveApp() {
   // Unlock inline state
   const [passphrase, setPassphrase] = useState('')
   const [unlockBusy, setUnlockBusy] = useState(false)
+  const [biometricUnlockBusy, setBiometricUnlockBusy] = useState(false)
   const [unlockError, setUnlockError] = useState<string | null>(null)
   const unlockInputRef = useRef<HTMLInputElement | null>(null)
 
@@ -85,6 +90,8 @@ export function ApproveApp() {
   const [selectedCredentialId, setSelectedCredentialId] = useState<string | null>(null)
   const [selectedClaims, setSelectedClaims] = useState<string[]>([])
   const [shareResult, setShareResult] = useState<ApprovalResolveShareResult | null>(null)
+  const [faceMatchResult, setFaceMatchResult] = useState<FaceMatchResult | null>(null)
+  const [biometricConfirming, setBiometricConfirming] = useState(false)
 
   const [submitting, setSubmitting] = useState(false)
   const [cancelled, setCancelled] = useState(false)
@@ -153,14 +160,24 @@ export function ApproveApp() {
     [matchingCredentials, selectedCredentialId],
   )
 
-  // Reset selective disclosure selection whenever selected credential changes
+  // Reset selective disclosure and face match state whenever selected credential changes
   useEffect(() => {
+    setFaceMatchResult(null)
     if (pending?.kind === 'share' && selectedCredential) {
       setSelectedClaims(
         defaultDisclosedClaims(selectedCredential, pending.request.requestedFields),
       )
     }
   }, [pending?.id, pending?.kind, pending, selectedCredential])
+
+  const selectedPortrait = useMemo(() => {
+    if (pending?.kind !== 'share' || !selectedCredential) return null
+    return extractPortraitFromCredential(
+      selectedCredential.credential,
+      selectedCredential.format,
+      { allowHttp: state?.meta.developerMode },
+    )
+  }, [pending?.kind, selectedCredential, state?.meta.developerMode])
 
   const handleUnlock = async (e: FormEvent) => {
     e.preventDefault()
@@ -178,6 +195,48 @@ export function ApproveApp() {
       setUnlockError(err instanceof Error ? err.message : 'Incorrect passphrase.')
     } finally {
       setUnlockBusy(false)
+    }
+  }
+
+  const handleBiometricUnlock = async () => {
+    if (
+      !state?.meta.biometricEnabled ||
+      !state.meta.biometricPrfSupported ||
+      !state.meta.biometricCredentialId ||
+      !state.meta.biometricSaltB64u
+    ) {
+      return
+    }
+    setUnlockError(null)
+    setBiometricUnlockBusy(true)
+    try {
+      const res = await runBiometricBridge({
+        mode: 'authenticate',
+        bridgeUrl: state.meta.biometricBridgeUrl,
+        saltB64u: state.meta.biometricSaltB64u,
+        credentialId: state.meta.biometricCredentialId,
+        allowHttp: state.meta.developerMode,
+      })
+      if (!res.ok) {
+        setUnlockError(res.error || 'Biometric unlock was cancelled or failed.')
+        return
+      }
+      if (!res.prfKeyB64u) {
+        setUnlockError(
+          'Your authenticator did not return a PRF unlock key. Use your passphrase to unlock.',
+        )
+        return
+      }
+      await sendWalletMessage({
+        type: 'VAULT_UNLOCK_BIOMETRIC',
+        prfKeyB64u: res.prfKeyB64u,
+      })
+      setPassphrase('')
+      await loadApprovalState()
+    } catch (err) {
+      setUnlockError(err instanceof Error ? err.message : 'Biometric unlock failed.')
+    } finally {
+      setBiometricUnlockBusy(false)
     }
   }
 
@@ -216,6 +275,42 @@ export function ApproveApp() {
 
   const handleResolveShare = async (share: PendingShareApproval, approve: boolean) => {
     setError(null)
+
+    if (approve && state?.meta.biometricEnabled && state.meta.requireBiometricForShare) {
+      if (!state.meta.biometricCredentialId || !state.meta.biometricSaltB64u) {
+        setError(
+          'Biometric confirmation is enabled, but biometric credentials are missing. Re-enroll Windows Hello / Touch ID in Settings.',
+        )
+        return
+      }
+      setBiometricConfirming(true)
+      try {
+        const bioRes = await runBiometricBridge({
+          mode: 'authenticate',
+          bridgeUrl: state.meta.biometricBridgeUrl,
+          saltB64u: state.meta.biometricSaltB64u,
+          credentialId: state.meta.biometricCredentialId,
+          allowHttp: state.meta.developerMode,
+        })
+        if (!bioRes.ok || !bioRes.uvVerified) {
+          setError(
+            bioRes.error ||
+              'Windows Hello / Touch ID verification was not confirmed. Credential was not shared.',
+          )
+          return
+        }
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Windows Hello / Touch ID verification failed. Credential was not shared.',
+        )
+        return
+      } finally {
+        setBiometricConfirming(false)
+      }
+    }
+
     setSubmitting(true)
     try {
       const res = await sendWalletMessage({
@@ -259,6 +354,14 @@ export function ApproveApp() {
   // ---------------------------------------------------------------------------
 
   if (state && !state.unlocked) {
+    const canBiometricUnlock = Boolean(
+      state.meta.initialized &&
+        state.meta.biometricEnabled &&
+        state.meta.biometricPrfSupported &&
+        state.meta.biometricCredentialId &&
+        state.meta.biometricSaltB64u,
+    )
+
     return (
       <main className="tw-approve-center">
         <div className="tw-col" style={{ alignItems: 'center', textAlign: 'center' }}>
@@ -281,35 +384,87 @@ export function ApproveApp() {
               Open the TrustWeave extension popup first to initialize your wallet.
             </div>
           ) : (
-            <form className="tw-col" onSubmit={handleUnlock}>
-              <div className="tw-field">
-                <label className="tw-label" htmlFor="approve-unlock-pass">
-                  Vault passphrase
-                </label>
-                <input
-                  ref={unlockInputRef}
-                  id="approve-unlock-pass"
-                  type="password"
-                  className="tw-input"
-                  autoComplete="current-password"
-                  placeholder="Enter passphrase"
-                  value={passphrase}
-                  onChange={(e) => setPassphrase(e.target.value)}
-                  autoFocus
-                  disabled={unlockBusy}
-                />
-              </div>
-              <button type="submit" className="tw-btn tw-btn-primary tw-btn-full" disabled={unlockBusy}>
-                {unlockBusy ? (
-                  <>
-                    <span className="tw-spinner" />
-                    Unlocking…
-                  </>
-                ) : (
-                  'Unlock & Review'
-                )}
-              </button>
-            </form>
+            <>
+              {canBiometricUnlock && (
+                <>
+                  <button
+                    type="button"
+                    className="tw-btn tw-btn-primary tw-btn-full tw-biometric-btn"
+                    onClick={() => void handleBiometricUnlock()}
+                    disabled={biometricUnlockBusy || unlockBusy}
+                  >
+                    {biometricUnlockBusy ? (
+                      <>
+                        <span className="tw-spinner" />
+                        Verifying biometrics…
+                      </>
+                    ) : (
+                      <>
+                        <svg
+                          width="16"
+                          height="16"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4" />
+                          <path d="M14 13.12c0 2.38 0 6.38-1 8.88" />
+                          <path d="M17.29 21.02c.12-.6.43-2.3.5-3.02" />
+                          <path d="M2 12a10 10 0 0 1 18-6" />
+                          <path d="M2 16h.01" />
+                          <path d="M21.8 16c.2-2 .131-5.354 0-6" />
+                          <path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2" />
+                          <path d="M8.65 22c.21-.66.45-1.32.57-2" />
+                          <path d="M9 6.8a6 6 0 0 1 9 5.2v2" />
+                        </svg>
+                        Unlock with Windows Hello / Touch ID
+                      </>
+                    )}
+                  </button>
+                  <div className="tw-or-divider" aria-hidden="true">
+                    <span>or unlock with passphrase</span>
+                  </div>
+                </>
+              )}
+
+              <form className="tw-col" onSubmit={handleUnlock}>
+                <div className="tw-field">
+                  <label className="tw-label" htmlFor="approve-unlock-pass">
+                    Vault passphrase
+                  </label>
+                  <input
+                    ref={unlockInputRef}
+                    id="approve-unlock-pass"
+                    type="password"
+                    className="tw-input"
+                    autoComplete="current-password"
+                    placeholder="Enter passphrase"
+                    value={passphrase}
+                    onChange={(e) => setPassphrase(e.target.value)}
+                    autoFocus={!canBiometricUnlock}
+                    disabled={unlockBusy || biometricUnlockBusy}
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className={`tw-btn ${canBiometricUnlock ? 'tw-btn-secondary' : 'tw-btn-primary'} tw-btn-full`}
+                  disabled={unlockBusy || biometricUnlockBusy}
+                >
+                  {unlockBusy ? (
+                    <>
+                      <span className="tw-spinner" />
+                      Unlocking…
+                    </>
+                  ) : (
+                    'Unlock & Review'
+                  )}
+                </button>
+              </form>
+            </>
           )}
         </div>
       </main>
@@ -727,6 +882,11 @@ export function ApproveApp() {
     (name) => !selectedClaims.includes(name),
   )
 
+  const requiresFaceMatch = Boolean(
+    selectedPortrait && state?.meta.requireFaceMatchForPortrait,
+  )
+  const faceMatchSatisfied = !requiresFaceMatch || Boolean(faceMatchResult?.matched)
+
   const toggleClaim = (claimName: string) => {
     setSelectedClaims((prev) =>
       prev.includes(claimName) ? prev.filter((c) => c !== claimName) : [...prev, claimName],
@@ -837,6 +997,7 @@ export function ApproveApp() {
             <div className="tw-col" role="radiogroup" aria-label="Matching credentials">
               {matchingCredentials.map((cred) => {
                 const selected = cred.id === selectedCredential?.id
+                const credPortrait = selected ? selectedPortrait : null
                 return (
                   <button
                     key={cred.id}
@@ -846,26 +1007,44 @@ export function ApproveApp() {
                     className={`tw-card-interactive ${selected ? 'tw-card-selected' : ''}`}
                     onClick={() => setSelectedCredentialId(cred.id)}
                   >
-                    <div className="tw-row-between" style={{ width: '100%' }}>
-                      <span style={{ fontWeight: 700, fontSize: 13.5 }} className="tw-truncate">
-                        {cred.preview.title}
-                      </span>
-                      <span className="tw-badge tw-badge-neutral">
-                        {cred.format === 'vc+sd-jwt'
-                          ? 'SD-JWT'
-                          : cred.format === 'vc+jwt'
-                            ? 'VC-JWT'
-                            : 'VC-LD'}
-                      </span>
-                    </div>
-                    {cred.preview.subtitle && (
-                      <div style={{ fontSize: 12, color: 'var(--tw-text-secondary)' }}>
-                        {cred.preview.subtitle}
+                    <div className="tw-row" style={{ width: '100%', alignItems: 'center', gap: 10 }}>
+                      {credPortrait && (
+                        <img
+                          src={credPortrait}
+                          alt={`${cred.preview.title} portrait`}
+                          className="tw-portrait-thumb-sm"
+                        />
+                      )}
+                      <div className="tw-col-sm" style={{ flex: 1, minWidth: 0 }}>
+                        <div className="tw-row-between" style={{ width: '100%' }}>
+                          <span style={{ fontWeight: 700, fontSize: 13.5 }} className="tw-truncate">
+                            {cred.preview.title}
+                          </span>
+                          <div className="tw-row" style={{ gap: 4, flexShrink: 0 }}>
+                            {selected && faceMatchResult?.matched && (
+                              <span className="tw-badge tw-badge-success">
+                                Face verified ({Math.round(faceMatchResult.confidencePct)}%)
+                              </span>
+                            )}
+                            <span className="tw-badge tw-badge-neutral">
+                              {cred.format === 'vc+sd-jwt'
+                                ? 'SD-JWT'
+                                : cred.format === 'vc+jwt'
+                                  ? 'VC-JWT'
+                                  : 'VC-LD'}
+                            </span>
+                          </div>
+                        </div>
+                        {cred.preview.subtitle && (
+                          <div style={{ fontSize: 12, color: 'var(--tw-text-secondary)' }}>
+                            {cred.preview.subtitle}
+                          </div>
+                        )}
+                        <div style={{ fontSize: 11.5, color: 'var(--tw-text-muted)' }}>
+                          Issuer:{' '}
+                          {cred.issuerName || cred.issuerOrigin || shortDidFingerprint(cred.issuerDid)}
+                        </div>
                       </div>
-                    )}
-                    <div style={{ fontSize: 11.5, color: 'var(--tw-text-muted)' }}>
-                      Issuer:{' '}
-                      {cred.issuerName || cred.issuerOrigin || shortDidFingerprint(cred.issuerDid)}
                     </div>
                   </button>
                 )
@@ -873,6 +1052,15 @@ export function ApproveApp() {
             </div>
           )}
         </section>
+
+        {/* On-Device Webcam Facial Recognition & Active Liveness */}
+        {selectedCredential && selectedPortrait && requiresFaceMatch && (
+          <FaceVerificationPanel
+            portraitSrc={selectedPortrait}
+            credentialTitle={selectedCredential.preview.title}
+            onVerified={(result) => setFaceMatchResult(result)}
+          />
+        )}
 
         {/* Selective Disclosure (SD-JWT) */}
         {selectedCredential && isSdJwt && (
@@ -990,7 +1178,7 @@ export function ApproveApp() {
           type="button"
           className="tw-btn tw-btn-secondary tw-btn-flex"
           onClick={() => void handleResolveShare(pending, false)}
-          disabled={submitting}
+          disabled={submitting || biometricConfirming}
         >
           Decline
         </button>
@@ -998,9 +1186,20 @@ export function ApproveApp() {
           type="button"
           className="tw-btn tw-btn-primary tw-btn-flex"
           onClick={() => void handleResolveShare(pending, true)}
-          disabled={submitting || pending.shareBlocked || !selectedCredential}
+          disabled={
+            submitting ||
+            biometricConfirming ||
+            pending.shareBlocked ||
+            !selectedCredential ||
+            !faceMatchSatisfied
+          }
         >
-          {submitting ? (
+          {biometricConfirming ? (
+            <>
+              <span className="tw-spinner" />
+              Confirming Windows Hello / Touch ID…
+            </>
+          ) : submitting ? (
             <>
               <span className="tw-spinner" />
               Sharing…

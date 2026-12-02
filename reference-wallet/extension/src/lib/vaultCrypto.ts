@@ -15,15 +15,18 @@ import { base64ToBytes, bytesToBase64 } from './crypto'
 
 export const VAULT_ENVELOPE_SCHEMA = 'tw-ext-v1'
 export const WRAPPED_DEK_SCHEMA = 'tw-ext-dek-v1'
+export const WRAPPED_DEK_PRF_SCHEMA = 'tw-dek-prf-v1'
 export const ENCRYPTED_BACKUP_SCHEMA = 'trustweave-backup-encrypted-v1'
 export const LEGACY_PLAINTEXT_BACKUP_SCHEMA = 'trustweave-credential-backup-v1'
 
 export const DEFAULT_PBKDF2_ITERATIONS = 150_000
 export const MIN_PASSPHRASE_LENGTH = 8
 
+const PRF_HKDF_INFO = 'trustweave-wallet-dek-wrap-v1'
 const AES_KEY_BITS = 256
 const AES_KEY_BYTES = 32
 const SALT_BYTES = 16
+const MIN_PRF_KEY_BYTES = 16
 const GCM_IV_BYTES = 12
 const GCM_TAG_BYTES = 16
 const MIN_ALLOWED_ITERATIONS = 10_000
@@ -31,6 +34,12 @@ const MAX_ALLOWED_ITERATIONS = 2_000_000
 
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
+
+function toCleanBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(new ArrayBuffer(bytes.byteLength))
+  out.set(bytes)
+  return out
+}
 
 function subtle(): SubtleCrypto {
   const s = globalThis.crypto?.subtle
@@ -56,6 +65,15 @@ export interface WrappedDekEnvelope {
   schema: typeof WRAPPED_DEK_SCHEMA
   kdf: 'PBKDF2-HMAC-SHA256'
   iterations: number
+  salt: string
+  cipher: 'AES-256-GCM'
+  iv: string
+  ciphertext: string
+}
+
+export interface WrappedDekPrfEnvelope {
+  schema: typeof WRAPPED_DEK_PRF_SCHEMA
+  kdf: 'HKDF-SHA256'
   salt: string
   cipher: 'AES-256-GCM'
   iv: string
@@ -226,6 +244,131 @@ export async function unwrapDek(
     ])
   } catch {
     throw new Error('Incorrect passphrase or corrupted vault key.')
+  }
+}
+
+/**
+ * Derive a 256-bit AES-GCM Key Encryption Key (KEK) from WebAuthn PRF output bytes
+ * and a random salt using HKDF-SHA256 (`info = 'trustweave-wallet-dek-wrap-v1'`).
+ */
+export async function derivePrfKek(
+  prfKeyBytes: Uint8Array,
+  salt: Uint8Array,
+): Promise<CryptoKey> {
+  if (!(prfKeyBytes instanceof Uint8Array) || prfKeyBytes.byteLength < MIN_PRF_KEY_BYTES) {
+    throw new Error(`WebAuthn PRF key must be at least ${MIN_PRF_KEY_BYTES} bytes.`)
+  }
+  if (!(salt instanceof Uint8Array) || salt.byteLength < SALT_BYTES) {
+    throw new Error(`WebAuthn PRF salt must be at least ${SALT_BYTES} bytes.`)
+  }
+  const baseKey = await subtle().importKey(
+    'raw',
+    toCleanBytes(prfKeyBytes),
+    'HKDF',
+    false,
+    ['deriveKey'],
+  )
+  return subtle().deriveKey(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: toCleanBytes(salt),
+      info: textEncoder.encode(PRF_HKDF_INFO),
+    },
+    baseKey,
+    { name: 'AES-GCM', length: AES_KEY_BITS },
+    false,
+    ['encrypt', 'decrypt'],
+  )
+}
+
+/**
+ * Wrap the vault DEK under a WebAuthn PRF-derived KEK (`tw-dek-prf-v1`, HKDF-SHA256 + AES-256-GCM)
+ * so the vault can be unlocked via OS biometrics while retaining the passphrase-wrapped DEK for recovery.
+ */
+export async function wrapDekWithPrf(
+  dek: CryptoKey,
+  prfKeyBytes: Uint8Array,
+  saltBytes: Uint8Array,
+): Promise<WrappedDekPrfEnvelope> {
+  const cleanSalt = toCleanBytes(saltBytes)
+  const iv = randomBytes(GCM_IV_BYTES)
+  const kek = await derivePrfKek(prfKeyBytes, cleanSalt)
+  const rawDek = new Uint8Array(await subtle().exportKey('raw', dek))
+  const encrypted = new Uint8Array(
+    await subtle().encrypt(
+      {
+        name: 'AES-GCM',
+        iv,
+        additionalData: textEncoder.encode(WRAPPED_DEK_PRF_SCHEMA),
+        tagLength: GCM_TAG_BYTES * 8,
+      },
+      kek,
+      rawDek,
+    ),
+  )
+  return {
+    schema: WRAPPED_DEK_PRF_SCHEMA,
+    kdf: 'HKDF-SHA256',
+    salt: bytesToBase64(cleanSalt),
+    cipher: 'AES-256-GCM',
+    iv: bytesToBase64(iv),
+    ciphertext: bytesToBase64(encrypted),
+  }
+}
+
+/**
+ * Unwrap a biometric PRF-wrapped DEK (`tw-dek-prf-v1`). Fails closed on wrong PRF key or tampering.
+ */
+export async function unwrapDekWithPrf(
+  wrapped: WrappedDekPrfEnvelope,
+  prfKeyBytes: Uint8Array,
+): Promise<CryptoKey> {
+  if (!wrapped || wrapped.schema !== WRAPPED_DEK_PRF_SCHEMA) {
+    throw new Error('Unrecognized biometric wrapped vault key format.')
+  }
+  if (wrapped.kdf !== 'HKDF-SHA256' || wrapped.cipher !== 'AES-256-GCM') {
+    throw new Error('Unsupported biometric vault key encryption parameters.')
+  }
+  if (!(prfKeyBytes instanceof Uint8Array) || prfKeyBytes.byteLength < MIN_PRF_KEY_BYTES) {
+    throw new Error('Invalid biometric PRF key.')
+  }
+  let salt: Uint8Array<ArrayBuffer>
+  let iv: Uint8Array<ArrayBuffer>
+  let ciphertext: Uint8Array<ArrayBuffer>
+  try {
+    salt = base64ToBytes(wrapped.salt)
+    iv = base64ToBytes(wrapped.iv)
+    ciphertext = base64ToBytes(wrapped.ciphertext)
+  } catch {
+    throw new Error('Biometric unlock failed: invalid PRF key or corrupted vault key.')
+  }
+  if (salt.length < SALT_BYTES || iv.length !== GCM_IV_BYTES || ciphertext.length <= GCM_TAG_BYTES) {
+    throw new Error('Biometric unlock failed: invalid PRF key or corrupted vault key.')
+  }
+  const kek = await derivePrfKek(prfKeyBytes, salt)
+  try {
+    const rawDek = new Uint8Array(
+      await subtle().decrypt(
+        {
+          name: 'AES-GCM',
+          iv,
+          additionalData: textEncoder.encode(WRAPPED_DEK_PRF_SCHEMA),
+          tagLength: GCM_TAG_BYTES * 8,
+        },
+        kek,
+        ciphertext,
+      ),
+    )
+    if (rawDek.length !== AES_KEY_BYTES) {
+      throw new Error('Decrypted vault key has invalid length.')
+    }
+    return await subtle().importKey('raw', rawDek, { name: 'AES-GCM', length: AES_KEY_BITS }, true, [
+      'encrypt',
+      'decrypt',
+    ])
+  } catch {
+    throw new Error('Biometric unlock failed: invalid PRF key or corrupted vault key.')
   }
 }
 

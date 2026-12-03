@@ -509,17 +509,15 @@ export function evaluateFaceMatch(
 // ---------------------------------------------------------------------------
 
 /**
- * Resolve the local URL for bundled face-api model weights.
- * Never returns a remote HTTP(S) URL.
+ * Resolve the local root-relative path for bundled face-api model weights.
+ *
+ * Uses `/models` rather than `chrome-extension://<id>/models` because
+ * `@vladmandic/face-api`'s `getModelUris()` only strips/restores `http://` and
+ * `https://` prefixes and collapses `chrome-extension://` into an invalid
+ * single-slash `chrome-extension:/` URL. Root-relative `/models` resolves
+ * natively on the extension page's own `chrome-extension://<id>` origin.
  */
 export function resolveDefaultModelsUrl(): string {
-  if (
-    typeof chrome !== 'undefined' &&
-    chrome.runtime &&
-    typeof chrome.runtime.getURL === 'function'
-  ) {
-    return chrome.runtime.getURL('models').replace(/\/+$/, '')
-  }
   return '/models'
 }
 
@@ -532,6 +530,11 @@ function assertLocalModelsUrl(url: string): string {
     throw new Error(
       `Remote model URL "${trimmed}" is forbidden. Models must be loaded locally from extension assets.`,
     )
+  }
+  // Normalize `chrome-extension://<id>/models` to root-relative `/models` so
+  // face-api's URI splitter does not strip the `//` scheme separator.
+  if (/^chrome-extension:\/\/[^/]+\//i.test(trimmed)) {
+    return new URL(trimmed).pathname.replace(/\/+$/, '') || '/models'
   }
   return trimmed
 }

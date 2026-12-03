@@ -533,6 +533,10 @@ describe('createLivenessTracker & evaluateFaceMatch', () => {
     expect(defaultEngine.modelsUrl).toBe('/models')
     expect(defaultEngine.isLoaded()).toBe(false)
 
+    // chrome-extension:// URLs normalize to root-relative so face-api doesn't strip '//'
+    const extEngine = createLocalFaceApiEngine('chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/models/')
+    expect(extEngine.modelsUrl).toBe('/models')
+
     expect(() => createLocalFaceApiEngine('https://cdn.example.com/models')).toThrow(/forbidden/i)
     expect(() => createLocalFaceApiEngine('http://evil.example.com/models')).toThrow(/forbidden/i)
   })

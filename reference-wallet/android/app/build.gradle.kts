@@ -78,10 +78,10 @@ dependencies {
     implementation("androidx.security:security-crypto:1.1.0")
 
     // Networking
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.1")
 
     // Crypto — Ed25519 + did:key encoding
-    implementation("org.bouncycastle:bcprov-jdk18on:1.86")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.87")
 
     // Serialization for VC-JWT payloads + DTOs
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
@@ -94,7 +94,7 @@ dependencies {
     implementation("androidx.camera:camera-camera2:$cameraXVersion")
     implementation("androidx.camera:camera-lifecycle:$cameraXVersion")
     implementation("androidx.camera:camera-view:$cameraXVersion")
-    implementation("com.google.zxing:core:3.5.3")
+    implementation("com.google.zxing:core:3.5.4")
 
     // Debug tools
     debugImplementation("androidx.compose.ui:ui-tooling")

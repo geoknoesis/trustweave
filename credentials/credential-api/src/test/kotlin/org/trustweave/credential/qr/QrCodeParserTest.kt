@@ -190,4 +190,24 @@ class QrCodeParserTest {
             QrCodeParser.parse(url)
         }
     }
+
+    @Test
+    fun `test parse credential offer by value extracts pre_authorized_code and tx_code metadata`() {
+        val offerJson =
+            """{"credential_issuer":"https://issuer.example.com","credential_configuration_ids":["EmployeeBadge"],"grants":{"urn:ietf:params:oauth:grant-type:pre-authorized_code":{"pre-authorized_code":"code-123","tx_code":{"input_mode":"numeric","length":6,"description":"Enter the 6-digit PIN"}}}}"""
+        val encoded = java.net.URLEncoder.encode(offerJson, "UTF-8")
+        val url = "openid-credential-offer://?credential_offer=$encoded"
+
+        val result = QrCodeParser.parse(url)
+
+        assertTrue(result is QrCodeContent.CredentialOffer)
+        val offer: QrCodeContent.CredentialOffer = result
+        assertEquals("https://issuer.example.com", offer.credentialIssuer)
+        assertEquals(listOf("EmployeeBadge"), offer.credentialConfigurationIds)
+        assertEquals("code-123", offer.preAuthorizedCode)
+        assertTrue(offer.requiresTxCode)
+        assertEquals("numeric", offer.txCodeInputMode)
+        assertEquals(6, offer.txCodeLength)
+        assertEquals("Enter the 6-digit PIN", offer.txCodeDescription)
+    }
 }

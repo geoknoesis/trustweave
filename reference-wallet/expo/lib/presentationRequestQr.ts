@@ -240,6 +240,71 @@ function extractAcceptedTypesFromDefinition(
  * request object (`{ client_id, response_mode, response_uri, nonce, state, presentation_definition }`)
  * into `PresentationRequestParams`.
  */
+function extractFromDcqlQuery(dcql: unknown): {
+  acceptedTypes: string[]
+  requestedFields: string[]
+  inputDescriptorIds: string[]
+} {
+  const acceptedTypes: string[] = []
+  const requestedFields: string[] = []
+  const inputDescriptorIds: string[] = []
+  if (!dcql || typeof dcql !== 'object') return { acceptedTypes, requestedFields, inputDescriptorIds }
+  const creds = (dcql as { credentials?: unknown }).credentials
+  if (!Array.isArray(creds)) return { acceptedTypes, requestedFields, inputDescriptorIds }
+
+  const addType = (t: string) => {
+    const clean = t.trim()
+    if (!clean || clean === 'VerifiableCredential' || clean === 'AnyCredential') return
+    if (!acceptedTypes.includes(clean)) acceptedTypes.push(clean)
+  }
+  const addField = (f: string) => {
+    const clean = f.trim()
+    if (!clean) return
+    if (!requestedFields.some((e) => e.toLowerCase() === clean.toLowerCase())) requestedFields.push(clean)
+  }
+
+  for (const item of creds) {
+    if (!item || typeof item !== 'object') continue
+    const cred = item as {
+      id?: unknown
+      format?: unknown
+      meta?: { vct_values?: unknown; doctype_value?: unknown; type_values?: unknown }
+      claims?: Array<{ path?: unknown }>
+    }
+    if (typeof cred.id === 'string' && cred.id.trim()) inputDescriptorIds.push(cred.id.trim())
+
+    const meta = cred.meta
+    if (meta && typeof meta === 'object') {
+      if (Array.isArray(meta.vct_values)) {
+        for (const v of meta.vct_values) if (typeof v === 'string') addType(v)
+      }
+      if (typeof meta.doctype_value === 'string') addType(meta.doctype_value)
+      if (Array.isArray(meta.type_values)) {
+        for (const arr of meta.type_values) {
+          if (Array.isArray(arr)) {
+            for (const v of arr) if (typeof v === 'string') addType(v)
+          }
+        }
+      }
+    }
+
+    if (Array.isArray(cred.claims)) {
+      for (const c of cred.claims) {
+        if (!c || !Array.isArray(c.path)) continue
+        const segs = c.path.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+        if (segs.length === 0) continue
+        let start = 0
+        if (segs[0] === 'credentialSubject' || (typeof meta?.doctype_value === 'string' && segs[0] === meta.doctype_value)) {
+          start = 1
+        }
+        const field = segs.slice(start).join('.')
+        if (field) addField(field)
+      }
+    }
+  }
+  return { acceptedTypes, requestedFields, inputDescriptorIds }
+}
+
 export function normalizePresentationRequest(
   raw: unknown,
   fallbackVerifierUrl?: string,
@@ -252,7 +317,8 @@ export function normalizePresentationRequest(
   if (
     typeof obj.client_id === 'string' ||
     typeof obj.response_uri === 'string' ||
-    obj.presentation_definition !== undefined
+    obj.presentation_definition !== undefined ||
+    obj.dcql_query !== undefined
   ) {
     const clientId = typeof obj.client_id === 'string' && obj.client_id.trim()
       ? obj.client_id.trim()
@@ -262,8 +328,13 @@ export function normalizePresentationRequest(
       throw new Error('OpenID4VP request object is missing nonce.')
     }
     const pd = obj.presentation_definition
-    const { acceptedTypes, requestedFields, inputDescriptorIds, purpose } =
-      extractAcceptedTypesFromDefinition(pd?.input_descriptors)
+    const fromPd = extractAcceptedTypesFromDefinition(pd?.input_descriptors)
+    const fromDcql = extractFromDcqlQuery(obj.dcql_query)
+    const acceptedTypes = [...new Set([...fromDcql.acceptedTypes, ...fromPd.acceptedTypes])]
+    const requestedFields = [...new Set([...fromDcql.requestedFields, ...fromPd.requestedFields])]
+    const inputDescriptorIds =
+      fromPd.inputDescriptorIds.length > 0 ? fromPd.inputDescriptorIds : fromDcql.inputDescriptorIds
+    const purpose = fromPd.purpose
     const responseMode = typeof obj.response_mode === 'string' ? obj.response_mode : undefined
     const responseUri = typeof obj.response_uri === 'string' ? obj.response_uri : undefined
     const state = typeof obj.state === 'string' ? obj.state : undefined

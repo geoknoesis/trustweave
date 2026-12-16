@@ -32,6 +32,7 @@ export interface FetchOptions {
   allowHttp?: boolean
   fetchImpl?: typeof fetch
   signal?: AbortSignal
+  txCode?: string
 }
 
 export function assertAllowedTransport(
@@ -111,10 +112,17 @@ export async function fetchWithTimeout(
 // Offer & Payload Classification
 // ---------------------------------------------------------------------------
 
+export interface Oid4VciTxCodeSpec {
+  inputMode?: string
+  length?: number
+  description?: string
+}
+
 export interface Oid4VciPreAuthorizedOffer {
   issuerBase: string
   preAuthorizedCode: string
   credentialConfigurationIds: string[]
+  txCode?: Oid4VciTxCodeSpec
 }
 
 export type IncomingCredentialOffer =
@@ -123,6 +131,7 @@ export type IncomingCredentialOffer =
       issuerBase: string
       preAuthorizedCode: string
       credentialConfigurationIds: string[]
+      txCode?: Oid4VciTxCodeSpec
     }
   | {
       protocol: 'oid4vci-offer-uri'
@@ -177,13 +186,31 @@ export function parseOid4VciOfferObject(raw: unknown): Oid4VciPreAuthorizedOffer
   const offer = raw as Record<string, unknown>
   const issuerBase = typeof offer.credential_issuer === 'string' ? offer.credential_issuer.trim() : ''
   const grants = offer.grants as Record<string, unknown> | undefined
-  const preAuth = grants?.[PRE_AUTHORIZED_CODE_GRANT] as { 'pre-authorized_code'?: unknown } | undefined
+  const preAuth = grants?.[PRE_AUTHORIZED_CODE_GRANT] as
+    | {
+        'pre-authorized_code'?: unknown
+        tx_code?: { input_mode?: unknown; length?: unknown; description?: unknown }
+      }
+    | undefined
   const code = typeof preAuth?.['pre-authorized_code'] === 'string' ? preAuth['pre-authorized_code'].trim() : ''
   if (!issuerBase || !code) return null
   const configIds = Array.isArray(offer.credential_configuration_ids)
     ? offer.credential_configuration_ids.filter((v): v is string => typeof v === 'string')
     : []
-  return { issuerBase, preAuthorizedCode: code, credentialConfigurationIds: configIds }
+  let txCode: Oid4VciTxCodeSpec | undefined
+  if (preAuth?.tx_code && typeof preAuth.tx_code === 'object') {
+    txCode = {
+      inputMode: typeof preAuth.tx_code.input_mode === 'string' ? preAuth.tx_code.input_mode : undefined,
+      length: typeof preAuth.tx_code.length === 'number' ? preAuth.tx_code.length : undefined,
+      description: typeof preAuth.tx_code.description === 'string' ? preAuth.tx_code.description : undefined,
+    }
+  }
+  return {
+    issuerBase,
+    preAuthorizedCode: code,
+    credentialConfigurationIds: configIds,
+    ...(txCode ? { txCode } : {}),
+  }
 }
 
 export function parseOid4VciOfferReference(raw: string): { offerUri: string } | null {
@@ -554,9 +581,18 @@ async function claimOid4VciPreAuthorized(
     ),
   ])
 
+  const providedTxCode = fetchOpts.txCode?.trim()
+  if (offer.txCode && !providedTxCode) {
+    throw new Error(
+      offer.txCode.description?.trim() ||
+        'This credential offer requires a verification code (PIN).',
+    )
+  }
+
   const tokenForm =
     `grant_type=${encodeURIComponent(PRE_AUTHORIZED_CODE_GRANT)}` +
-    `&pre-authorized_code=${encodeURIComponent(offer.preAuthorizedCode)}`
+    `&pre-authorized_code=${encodeURIComponent(offer.preAuthorizedCode)}` +
+    (providedTxCode ? `&tx_code=${encodeURIComponent(providedTxCode)}` : '')
 
   const tokenRes = await fetchWithTimeout(
     tokenEndpoint,

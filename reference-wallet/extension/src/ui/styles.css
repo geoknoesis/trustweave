@@ -841,10 +841,64 @@ button:disabled {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 7px 10px;
+  padding: 8px 10px;
   border-radius: var(--tw-radius-sm);
+  border: 1px solid var(--tw-border);
   background: var(--tw-surface-muted);
   font-size: 12.5px;
+}
+
+.tw-check-item-pass {
+  background: var(--tw-success-bg);
+  border-color: var(--tw-success-border);
+}
+
+.tw-check-item-fail {
+  background: var(--tw-danger-bg);
+  border-color: var(--tw-danger-border);
+}
+
+.tw-check-item-neutral {
+  background: var(--tw-surface-muted);
+  border-color: var(--tw-border);
+}
+
+.tw-check-icon {
+  font-weight: 700;
+  line-height: 1.4;
+  flex-shrink: 0;
+}
+
+.tw-check-item-pass .tw-check-icon {
+  color: var(--tw-success-text);
+}
+
+.tw-check-item-fail .tw-check-icon {
+  color: var(--tw-danger-text);
+}
+
+.tw-check-item-neutral .tw-check-icon {
+  color: var(--tw-text-muted);
+}
+
+.tw-check-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tw-check-label {
+  font-weight: 600;
+  color: var(--tw-text);
+  word-break: break-word;
+}
+
+.tw-check-detail {
+  font-size: 11.5px;
+  color: var(--tw-text-muted);
+  word-break: break-word;
 }
 
 /* Details / summary collapsible */

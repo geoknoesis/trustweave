@@ -51,10 +51,25 @@ data class OfferState(
      * server could not detect.
      */
     val issuedAt: Long = System.currentTimeMillis(),
+    /**
+     * Optional DID pinning for known/returning wallets. When set, `/credential` rejects any
+     * proof-of-possession JWT whose derived subject DID does not equal [expectedHolderDid].
+     */
+    val expectedHolderDid: String? = null,
 ) {
+    /** Binary-compatible constructor from before [expectedHolderDid] existed. */
+    constructor(
+        credentialTypes: List<String>,
+        txCode: TxCode?,
+        txCodeValue: String?,
+        claims: JsonObject = JsonObject(emptyMap()),
+        issuedAt: Long = System.currentTimeMillis(),
+    ) : this(credentialTypes, txCode, txCodeValue, claims, issuedAt, expectedHolderDid = null)
+
     override fun toString(): String =
         "OfferState(credentialTypes=$credentialTypes, txCode=$txCode, " +
-            "txCodeValue=${if (txCodeValue != null) "[REDACTED]" else "null"}, issuedAt=$issuedAt)"
+            "txCodeValue=${if (txCodeValue != null) "[REDACTED]" else "null"}, " +
+            "issuedAt=$issuedAt, expectedHolderDid=$expectedHolderDid)"
 }
 
 data class TokenEntry(
@@ -288,6 +303,14 @@ class Oidc4VciIssuerService
             txCode: TxCode? = null,
             txCodeValue: String? = null,
             claims: JsonObject = JsonObject(emptyMap()),
+        ): CreateOfferResponse = createOffer(credentialTypes, txCode, txCodeValue, claims, expectedHolderDid = null)
+
+        fun createOffer(
+            credentialTypes: List<String>,
+            txCode: TxCode? = null,
+            txCodeValue: String? = null,
+            claims: JsonObject = JsonObject(emptyMap()),
+            expectedHolderDid: String?,
         ): CreateOfferResponse {
             require(credentialTypes.isNotEmpty()) { "credentialTypes must not be empty" }
             val unsupported = credentialTypes.filter { it !in supportedConfigurations }
@@ -298,9 +321,20 @@ class Oidc4VciIssuerService
                 "txCode and txCodeValue must be provided together"
             }
             require(txCodeValue == null || txCodeValue.isNotEmpty()) { "txCodeValue must not be empty" }
+            require(expectedHolderDid == null || expectedHolderDid.isNotBlank()) {
+                "expectedHolderDid must not be blank"
+            }
             purgeExpired()
             val preAuthCode = UUID.randomUUID().toString()
-            val offerState = OfferState(credentialTypes, txCode, txCodeValue, claims, issuedAt = nowMillis())
+            val offerState =
+                OfferState(
+                    credentialTypes = credentialTypes,
+                    txCode = txCode,
+                    txCodeValue = txCodeValue,
+                    claims = claims,
+                    issuedAt = nowMillis(),
+                    expectedHolderDid = expectedHolderDid?.trim(),
+                )
             if (!stateStore.putOffer(preAuthCode, offerState, maxPendingOffers)) {
                 throw IssuerCapacityExceededException("Too many pending credential offers ($maxPendingOffers)")
             }
@@ -446,6 +480,14 @@ class Oidc4VciIssuerService
             }
             val configuration = chooseConfiguration(entry, credentialTypes, credentialConfigurationId)
             val proven = verifyProofOrThrow(accessToken, proofJwt)
+            val expectedDid = entry.offerState.expectedHolderDid
+            if (expectedDid != null && proven.subjectDid != expectedDid) {
+                throw InvalidProofException(
+                    "Proof key does not match the offer's expected holder DID",
+                    rotateCNonce(accessToken),
+                    cNonceTtlSeconds,
+                )
+            }
             // Reserved atomically before signing, so concurrent requests cannot together exceed the
             // offer; given back if signing fails, since nothing was issued.
             reserveCredential(accessToken, configuration)

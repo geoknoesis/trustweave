@@ -42,7 +42,13 @@ fun Routing.configureOidc4VciServerRoutes(service: Oidc4VciIssuerService) {
             }
         val resp =
             try {
-                service.createOffer(req.credentialTypes, req.txCode, req.txCodeValue, req.claims)
+                service.createOffer(
+                    req.credentialTypes,
+                    req.txCode,
+                    req.txCodeValue,
+                    req.claims,
+                    req.expectedHolderDid,
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: IssuerCapacityExceededException) {
@@ -311,4 +317,6 @@ data class CreateOfferRequest(
     val txCodeValue: String? = null,
     /** Claims for the credential's `credentialSubject`, carried into the issued credential. */
     val claims: JsonObject = JsonObject(emptyMap()),
+    /** Optional holder DID to pin this offer to (rejects proofs from any other DID). */
+    val expectedHolderDid: String? = null,
 )

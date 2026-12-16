@@ -1,6 +1,8 @@
 package org.trustweave.wallet.holder
 
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
 import org.trustweave.core.identifiers.Iri
@@ -103,11 +105,24 @@ class WalletHolder
          * @throws IllegalStateException if no credential verifier or no [IssuerTrustPolicy] is configured
          * @throws CredentialRejectedException if the issued credential fails any check above
          */
-        suspend fun acceptCredentialOffer(offerUrl: String): VerifiableCredential {
+        suspend fun acceptCredentialOffer(offerUrl: String): VerifiableCredential =
+            acceptCredentialOffer(offerUrl, txCode = null)
+
+        /**
+         * Accepts a credential offer from a URL (e.g., from QR code), optionally supplying an
+         * out-of-band OID4VCI `tx_code` (transaction code / PIN) when the offer requires one.
+         *
+         * @param offerUrl The credential offer URL (`openid-credential-offer://` or HTTPS)
+         * @param txCode Optional transaction code entered by the holder, or `null` when not required
+         */
+        suspend fun acceptCredentialOffer(
+            offerUrl: String,
+            txCode: String?,
+        ): VerifiableCredential {
             val qrContent = QrCodeParser.parse(offerUrl)
 
             return when (qrContent) {
-                is QrCodeContent.CredentialOffer -> acceptOidc4vciOffer(qrContent)
+                is QrCodeContent.CredentialOffer -> acceptOidc4vciOffer(qrContent, txCode)
                 else -> throw IllegalArgumentException("Unsupported credential offer format: $offerUrl")
             }
         }
@@ -212,7 +227,10 @@ class WalletHolder
          * under the `oidc4vci` protocol name. The underlying service must be configured with the
          * issuer's credential endpoint so that the HTTP credential request in step 4 succeeds.
          */
-        private suspend fun acceptOidc4vciOffer(offer: QrCodeContent.CredentialOffer): VerifiableCredential {
+        private suspend fun acceptOidc4vciOffer(
+            offer: QrCodeContent.CredentialOffer,
+            txCode: String? = null,
+        ): VerifiableCredential {
             requireNotNull(exchangeRegistry) {
                 "ExchangeProtocolRegistry is required for credential offers. Provide it in WalletHolder constructor."
             }
@@ -247,6 +265,22 @@ class WalletHolder
 
             val issuerDid = Did(issuerDidFor(credentialIssuer))
 
+            val parsedGrants =
+                offer.grantsJson?.let { raw ->
+                    runCatching { Json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+                }
+            val offerMetadata =
+                buildMap {
+                    put("credentialIssuer", JsonPrimitive(credentialIssuer))
+                    put(
+                        "credentialTypes",
+                        JsonArray(offer.credentialConfigurationIds.map { JsonPrimitive(it) }),
+                    )
+                    if (parsedGrants != null) {
+                        put("grants", parsedGrants)
+                    }
+                }
+
             // Step 1: Register the offer in the exchange protocol so that the subsequent
             //         request() call can look it up by offer ID.
             val offerEnvelope =
@@ -262,17 +296,7 @@ class WalletHolder
                                         CredentialAttribute(name = typeId, value = "")
                                     },
                             ),
-                        options =
-                            ExchangeOptions(
-                                metadata =
-                                    mapOf(
-                                        "credentialIssuer" to JsonPrimitive(credentialIssuer),
-                                        "credentialTypes" to
-                                            JsonArray(
-                                                offer.credentialConfigurationIds.map { JsonPrimitive(it) },
-                                            ),
-                                    ),
-                            ),
+                        options = ExchangeOptions(metadata = offerMetadata),
                     ),
                 )
 
@@ -282,6 +306,13 @@ class WalletHolder
                         "OIDC4VCI offer step did not return an offerId in the envelope metadata.",
                     )
 
+            val requestOptions =
+                if (txCode != null) {
+                    ExchangeOptions(metadata = mapOf("txCodeValue" to JsonPrimitive(txCode)))
+                } else {
+                    ExchangeOptions()
+                }
+
             // Step 2: Create the holder's credential request.
             val requestEnvelope =
                 protocol.request(
@@ -290,6 +321,7 @@ class WalletHolder
                         holderDid = holderDid,
                         issuerDid = issuerDid,
                         offerId = OfferId(offerId),
+                        options = requestOptions,
                     ),
                 )
 

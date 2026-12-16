@@ -3,10 +3,17 @@
  * `credential_offer_uri`) for wallet redemption.
  * Supports the SaaS demo offer shape and standard pre-authorized_code grants.
  */
+export interface Oid4VciTxCodeSpec {
+  inputMode?: string
+  length?: number
+  description?: string
+}
+
 export interface Oid4VciPreAuthorizedOffer {
   issuerBase: string
   preAuthorizedCode: string
   credentialConfigurationIds: string[]
+  txCode?: Oid4VciTxCodeSpec
 }
 
 export interface Oid4VciOfferUriReference {
@@ -31,26 +38,47 @@ function parseQueryString(query: string): Map<string, string> {
   return params
 }
 
-function extractPreAuthorizedCode(offer: Record<string, unknown>): string | null {
+function extractPreAuthorizedGrant(offer: Record<string, unknown>): {
+  code: string
+  txCode?: Oid4VciTxCodeSpec
+} | null {
   const grants = offer.grants as Record<string, unknown> | undefined
   if (!grants) return null
   const preAuth = grants['urn:ietf:params:oauth:grant-type:pre-authorized_code'] as
-    | { 'pre-authorized_code'?: string }
+    | {
+        'pre-authorized_code'?: string
+        tx_code?: { input_mode?: unknown; length?: unknown; description?: unknown }
+      }
     | undefined
   const code = preAuth?.['pre-authorized_code']
-  return typeof code === 'string' && code.trim() ? code.trim() : null
+  if (typeof code !== 'string' || !code.trim()) return null
+
+  let txCode: Oid4VciTxCodeSpec | undefined
+  if (preAuth?.tx_code && typeof preAuth.tx_code === 'object') {
+    txCode = {
+      inputMode: typeof preAuth.tx_code.input_mode === 'string' ? preAuth.tx_code.input_mode : undefined,
+      length: typeof preAuth.tx_code.length === 'number' ? preAuth.tx_code.length : undefined,
+      description: typeof preAuth.tx_code.description === 'string' ? preAuth.tx_code.description : undefined,
+    }
+  }
+  return { code: code.trim(), txCode }
 }
 
 export function parseOid4VciOfferObject(raw: unknown): Oid4VciPreAuthorizedOffer | null {
   if (!raw || typeof raw !== 'object') return null
   const offer = raw as Record<string, unknown>
   const issuerBase = typeof offer.credential_issuer === 'string' ? offer.credential_issuer.trim() : ''
-  const preAuthorizedCode = extractPreAuthorizedCode(offer)
-  if (!issuerBase || !preAuthorizedCode) return null
+  const grant = extractPreAuthorizedGrant(offer)
+  if (!issuerBase || !grant) return null
   const configIds = Array.isArray(offer.credential_configuration_ids)
     ? offer.credential_configuration_ids.filter((v): v is string => typeof v === 'string')
     : []
-  return { issuerBase, preAuthorizedCode, credentialConfigurationIds: configIds }
+  return {
+    issuerBase,
+    preAuthorizedCode: grant.code,
+    credentialConfigurationIds: configIds,
+    ...(grant.txCode ? { txCode: grant.txCode } : {}),
+  }
 }
 
 function isHttpUrl(value: string): boolean {

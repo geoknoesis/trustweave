@@ -238,7 +238,35 @@ sealed class QrCodeContent {
         val credentialOfferUri: String? = null,
         val rawUrl: String,
         val grantsJson: String? = null,
-    ) : QrCodeContent()
+    ) : QrCodeContent() {
+        private fun preAuthorizedGrantObject(): JsonObject? {
+            val raw = grantsJson ?: return null
+            val grants = runCatching { Json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return null
+            return grants["urn:ietf:params:oauth:grant-type:pre-authorized_code"] as? JsonObject
+        }
+
+        private fun txCodeObject(): JsonObject? = preAuthorizedGrantObject()?.get("tx_code") as? JsonObject
+
+        /** The `pre-authorized_code` value from the offer's `grants`, or `null` if absent. */
+        val preAuthorizedCode: String?
+            get() = (preAuthorizedGrantObject()?.get("pre-authorized_code") as? JsonPrimitive)?.contentOrNull
+
+        /** Whether the offer requires a transaction code (`tx_code`) during token exchange. */
+        val requiresTxCode: Boolean
+            get() = txCodeObject() != null
+
+        /** Expected `tx_code.input_mode` (e.g. `"numeric"` or `"text"`), or `null` if no `tx_code` is present. */
+        val txCodeInputMode: String?
+            get() = (txCodeObject()?.get("input_mode") as? JsonPrimitive)?.contentOrNull
+
+        /** Expected `tx_code.length`, or `null` if unspecified or no `tx_code` is present. */
+        val txCodeLength: Int?
+            get() = (txCodeObject()?.get("length") as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+
+        /** Human-readable `tx_code.description` for prompting the holder, or `null` if absent. */
+        val txCodeDescription: String?
+            get() = (txCodeObject()?.get("description") as? JsonPrimitive)?.contentOrNull
+    }
 
     /**
      * OIDC4VP presentation request.

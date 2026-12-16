@@ -538,9 +538,18 @@ async function claimOid4VciPreAuthorized(
     ),
   ])
 
+  const providedTxCode = (fetchOpts as { txCode?: string }).txCode?.trim()
+  if (offer.txCode && !providedTxCode) {
+    throw new Error(
+      offer.txCode.description?.trim() ||
+        'This credential offer requires a verification code (PIN).',
+    )
+  }
+
   const tokenForm =
     `grant_type=${encodeURIComponent(PRE_AUTHORIZED_CODE_GRANT)}` +
-    `&pre-authorized_code=${encodeURIComponent(offer.preAuthorizedCode)}`
+    `&pre-authorized_code=${encodeURIComponent(offer.preAuthorizedCode)}` +
+    (providedTxCode ? `&tx_code=${encodeURIComponent(providedTxCode)}` : '')
 
   const tokenRes = await fetchWithTimeout(
     tokenEndpoint,

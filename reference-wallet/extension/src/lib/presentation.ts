@@ -264,6 +264,70 @@ export function parsePresentationRequestUri(raw: string): ParsedPresentationRequ
   return null
 }
 
+function extractFromDcqlQuery(dcql: unknown): {
+  acceptedTypes: string[]
+  requestedFields: string[]
+  inputDescriptorIds: string[]
+} {
+  const acceptedTypes: string[] = []
+  const requestedFields: string[] = []
+  const inputDescriptorIds: string[] = []
+  if (!dcql || typeof dcql !== 'object') return { acceptedTypes, requestedFields, inputDescriptorIds }
+  const creds = (dcql as { credentials?: unknown }).credentials
+  if (!Array.isArray(creds)) return { acceptedTypes, requestedFields, inputDescriptorIds }
+
+  const addType = (t: string) => {
+    const clean = t.trim()
+    if (!clean || clean === 'VerifiableCredential' || clean === 'AnyCredential') return
+    if (!acceptedTypes.includes(clean)) acceptedTypes.push(clean)
+  }
+  const addField = (f: string) => {
+    const clean = f.trim()
+    if (!clean) return
+    if (!requestedFields.some((e) => e.toLowerCase() === clean.toLowerCase())) requestedFields.push(clean)
+  }
+
+  for (const item of creds) {
+    if (!item || typeof item !== 'object') continue
+    const cred = item as {
+      id?: unknown
+      meta?: { vct_values?: unknown; doctype_value?: unknown; type_values?: unknown }
+      claims?: Array<{ path?: unknown }>
+    }
+    if (typeof cred.id === 'string' && cred.id.trim()) inputDescriptorIds.push(cred.id.trim())
+
+    const meta = cred.meta
+    if (meta && typeof meta === 'object') {
+      if (Array.isArray(meta.vct_values)) {
+        for (const v of meta.vct_values) if (typeof v === 'string') addType(v)
+      }
+      if (typeof meta.doctype_value === 'string') addType(meta.doctype_value)
+      if (Array.isArray(meta.type_values)) {
+        for (const arr of meta.type_values) {
+          if (Array.isArray(arr)) {
+            for (const v of arr) if (typeof v === 'string') addType(v)
+          }
+        }
+      }
+    }
+
+    if (Array.isArray(cred.claims)) {
+      for (const c of cred.claims) {
+        if (!c || !Array.isArray(c.path)) continue
+        const segs = c.path.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+        if (segs.length === 0) continue
+        let start = 0
+        if (segs[0] === 'credentialSubject' || (typeof meta?.doctype_value === 'string' && segs[0] === meta.doctype_value)) {
+          start = 1
+        }
+        const field = segs.slice(start).join('.')
+        if (field) addField(field)
+      }
+    }
+  }
+  return { acceptedTypes, requestedFields, inputDescriptorIds }
+}
+
 export function normalizePresentationRequest(
   raw: unknown,
   fallbackVerifierUrl?: string,
@@ -276,7 +340,8 @@ export function normalizePresentationRequest(
   if (
     typeof obj.client_id === 'string' ||
     typeof obj.response_uri === 'string' ||
-    obj.presentation_definition !== undefined
+    obj.presentation_definition !== undefined ||
+    obj.dcql_query !== undefined
   ) {
     const clientId =
       typeof obj.client_id === 'string' && obj.client_id.trim()
@@ -287,7 +352,12 @@ export function normalizePresentationRequest(
       throw new Error('OpenID4VP request object is missing nonce.')
     }
     const pd = obj.presentation_definition as PresentationDefinition | undefined
-    const { acceptedTypes, requestedFields, inputDescriptorIds, purpose } = extractRequestedFields(pd)
+    const fromPd = extractRequestedFields(pd)
+    const fromDcql = extractFromDcqlQuery(obj.dcql_query)
+    const acceptedTypes = [...new Set([...fromDcql.acceptedTypes, ...fromPd.acceptedTypes])]
+    const requestedFields = [...new Set([...fromDcql.requestedFields, ...fromPd.requestedFields])]
+    const inputDescriptorIds =
+      fromPd.inputDescriptorIds.length > 0 ? fromPd.inputDescriptorIds : fromDcql.inputDescriptorIds
     return {
       verifier: clientId,
       audience: clientId,
@@ -299,7 +369,7 @@ export function normalizePresentationRequest(
       state: typeof obj.state === 'string' ? obj.state : undefined,
       presentationDefinitionId: typeof pd?.id === 'string' ? pd.id : undefined,
       inputDescriptorIds: inputDescriptorIds.length > 0 ? inputDescriptorIds : undefined,
-      purpose,
+      purpose: fromPd.purpose,
     }
   }
 
@@ -577,9 +647,47 @@ export function buildPresentation(
   return signJws(payload, holderKeyPair.privateKey, kid)
 }
 
+export interface VerificationCheckItem {
+  step: string
+  passed: boolean
+  detail?: string
+  evaluated?: boolean
+}
+
 export interface VerificationSubmissionResult {
   valid: boolean
-  checks: Array<{ step: string; passed: boolean }>
+  checks: VerificationCheckItem[]
+}
+
+/**
+ * Normalize verifier check entries returned across TrustWeave SaaS (`{ name, passed, detail, evaluated }`),
+ * demo verifiers (`{ step, passed, detail }`), and third-party OpenID4VP endpoints
+ * (`{ label | check | title, passed, message | description }`) so the UI always displays a clear label
+ * next to every check status.
+ */
+export function normalizeVerificationChecks(rawChecks: unknown): VerificationCheckItem[] {
+  if (!Array.isArray(rawChecks)) return []
+  const out: VerificationCheckItem[] = []
+  for (const item of rawChecks) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const rec = item as Record<string, unknown>
+    const labelCandidates = [rec.step, rec.name, rec.label, rec.check, rec.title]
+    const rawLabel = labelCandidates.find(
+      (v): v is string => typeof v === 'string' && v.trim().length > 0,
+    )
+    const detailCandidates = [rec.detail, rec.message, rec.description, rec.reason]
+    const rawDetail = detailCandidates.find(
+      (v): v is string => typeof v === 'string' && v.trim().length > 0,
+    )
+    const evaluated = typeof rec.evaluated === 'boolean' ? rec.evaluated : true
+    out.push({
+      step: rawLabel ? rawLabel.trim() : `Verification check ${out.length + 1}`,
+      passed: Boolean(rec.passed),
+      ...(rawDetail ? { detail: rawDetail.trim() } : {}),
+      ...(evaluated ? {} : { evaluated: false }),
+    })
+  }
+  return out
 }
 
 function buildPresentationSubmission(
@@ -653,7 +761,7 @@ export async function submitPresentation(
   const body = (await res.json().catch(() => ({}))) as {
     status?: string
     valid?: boolean
-    checks?: Array<{ step: string; passed: boolean }>
+    checks?: unknown
     error?: string
     error_description?: string
   }
@@ -662,7 +770,7 @@ export async function submitPresentation(
     throw new Error(formatHttpError(detail, res.status, 'Verification submission failed'))
   }
   if (typeof body.valid === 'boolean') {
-    return { valid: body.valid, checks: body.checks ?? [] }
+    return { valid: body.valid, checks: normalizeVerificationChecks(body.checks) }
   }
   const accepted = body.status === 'accepted'
   return {

@@ -149,6 +149,14 @@ class Oidc4VciExchangeProtocol(
             request.options.metadata["authorizationCode"]
                 ?.jsonPrimitive
                 ?.content
+        val codeVerifier =
+            request.options.metadata["codeVerifier"]
+                ?.jsonPrimitive
+                ?.content
+        val txCodeValue =
+            (request.options.metadata["txCodeValue"] ?: request.options.metadata["txCode"])
+                ?.jsonPrimitive
+                ?.content
 
         // Create OIDC4VCI credential request
         val credentialRequest =
@@ -157,6 +165,8 @@ class Oidc4VciExchangeProtocol(
                 offerId = offerId,
                 redirectUri = redirectUri,
                 authorizationCode = authorizationCode,
+                codeVerifier = codeVerifier,
+                txCodeValue = txCodeValue,
             )
 
         // The access token and tx_code are secrets and are deliberately NOT copied into the

@@ -573,22 +573,46 @@ export function ApproveApp() {
               {checks.length > 0 && (
                 <div className="tw-col-sm" style={{ marginTop: 6 }}>
                   <div className="tw-section-title" style={{ marginBottom: 4 }}>
-                    Verification Checks
+                    Verification Checks ({checks.filter((c) => c.passed).length}/{checks.length})
                   </div>
-                  {checks.map((c, idx) => (
-                    <div key={`${c.step}-${idx}`} className="tw-check-item">
-                      <span
-                        style={{
-                          fontWeight: 700,
-                          color: c.passed ? 'var(--tw-success-text)' : 'var(--tw-danger-text)',
-                        }}
-                        aria-label={c.passed ? 'Passed' : 'Failed'}
+                  {checks.map((c, idx) => {
+                    const notEvaluated = c.evaluated === false
+                    const label = c.step?.trim() || `Verification check ${idx + 1}`
+                    return (
+                      <div
+                        key={`${label}-${idx}`}
+                        className={`tw-check-item ${
+                          notEvaluated
+                            ? 'tw-check-item-neutral'
+                            : c.passed
+                              ? 'tw-check-item-pass'
+                              : 'tw-check-item-fail'
+                        }`}
                       >
-                        {c.passed ? '✓' : '✕'}
-                      </span>
-                      <span>{c.step}</span>
-                    </div>
-                  ))}
+                        <span
+                          className="tw-check-icon"
+                          aria-label={notEvaluated ? 'Not evaluated' : c.passed ? 'Passed' : 'Failed'}
+                        >
+                          {notEvaluated ? '–' : c.passed ? '✓' : '✕'}
+                        </span>
+                        <div className="tw-check-body">
+                          <div className="tw-check-label">{label}</div>
+                          {c.detail && <div className="tw-check-detail">{c.detail}</div>}
+                        </div>
+                        <span
+                          className={`tw-badge ${
+                            notEvaluated
+                              ? 'tw-badge-neutral'
+                              : c.passed
+                                ? 'tw-badge-success'
+                                : 'tw-badge-danger'
+                          }`}
+                        >
+                          {notEvaluated ? 'Skipped' : c.passed ? 'Passed' : 'Failed'}
+                        </span>
+                      </div>
+                    )
+                  })}
                 </div>
               )}
             </>

@@ -16,6 +16,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import org.trustweave.core.util.encodeBase58
 import org.trustweave.credential.oidc4vci.models.TxCode
 import org.trustweave.observability.HostAuthentication
 import java.security.KeyPair
@@ -309,6 +310,82 @@ class Oidc4VciOfferAndLimitsTest {
         val svc = service()
         host(svc, null) {
             repeat(200) { assertEquals(HttpStatusCode.Unauthorized, postCredential("bogus", "{}").status) }
+        }
+    }
+
+    @Test
+    fun `blank expectedHolderDid is rejected`() {
+        val svc = service()
+        assertFailsWith<IllegalArgumentException> {
+            svc.createOffer(listOf("T"), expectedHolderDid = "   ")
+        }
+    }
+
+    @Test
+    fun `pinned expectedHolderDid rejects a different holder without burning the credential slot`() {
+        val svc = service()
+        val raw = holder.public.encoded.let { it.copyOfRange(it.size - 32, it.size) }
+        val expectedDid = "did:key:z${(byteArrayOf(0xED.toByte(), 0x01) + raw).encodeBase58()}"
+        val otherHolder = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
+
+        fun proofFor(
+            keyPair: KeyPair,
+            nonce: String,
+        ): String {
+            val enc = Base64.getUrlEncoder().withoutPadding()
+            val pubRaw = keyPair.public.encoded.let { it.copyOfRange(it.size - 32, it.size) }
+            val header =
+                buildJsonObject {
+                    put("alg", "EdDSA")
+                    put("typ", "openid4vci-proof+jwt")
+                    put(
+                        "jwk",
+                        buildJsonObject {
+                            put("kty", "OKP")
+                            put("crv", "Ed25519")
+                            put("x", enc.encodeToString(pubRaw))
+                        },
+                    )
+                }
+            val payload =
+                buildJsonObject {
+                    put("aud", issuerUrl)
+                    put("nonce", nonce)
+                    put("iat", System.currentTimeMillis() / 1000L)
+                }
+            val h = enc.encodeToString(header.toString().toByteArray())
+            val p = enc.encodeToString(payload.toString().toByteArray())
+            val sig =
+                Signature
+                    .getInstance("Ed25519")
+                    .apply {
+                        initSign(keyPair.private)
+                        update("$h.$p".toByteArray())
+                    }.sign()
+            return "$h.$p.${enc.encodeToString(sig)}"
+        }
+
+        host(svc) {
+            val offer = svc.createOffer(listOf("T"), expectedHolderDid = expectedDid)
+            val token = svc.exchangePreAuthCode(offer.preAuthCode, null)
+
+            // Wrong holder is rejected with invalid_proof and receives a rotated c_nonce
+            val wrongResp =
+                postCredential(
+                    token.accessToken,
+                    """{"format":"jwt_vc_json","credential_definition":{"type":["T"]},"proof":{"proof_type":"jwt","jwt":"${proofFor(otherHolder, token.cNonce)}"}}""",
+                )
+            assertEquals(HttpStatusCode.BadRequest, wrongResp.status, wrongResp.bodyAsText())
+            assertEquals("invalid_proof", field(wrongResp.bodyAsText(), "error"))
+            val rotatedNonce = field(wrongResp.bodyAsText(), "c_nonce")!!
+
+            // Expected holder can still claim the unburned credential slot using the rotated c_nonce
+            val okResp =
+                postCredential(
+                    token.accessToken,
+                    """{"format":"jwt_vc_json","credential_definition":{"type":["T"]},"proof":{"proof_type":"jwt","jwt":"${proofFor(holder, rotatedNonce)}"}}""",
+                )
+            assertEquals(HttpStatusCode.OK, okResp.status, okResp.bodyAsText())
         }
     }
 }

@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>TrustWeave review — 2026-09-13</title>
+  <style>
+    :root{--ink:#172033;--muted:#5c677d;--line:#dce3ee;--paper:#fff;--bg:#f3f6fb;--navy:#142b54;--blue:#2864dc;--green:#13795b;--amber:#a15c00;--red:#b42318}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}main{max-width:1120px;margin:auto;padding:44px 22px 80px}.hero{background:linear-gradient(125deg,#10254b,#214d91);color:#fff;border-radius:20px;padding:34px;box-shadow:0 16px 40px #17335c25}.eyebrow{font-size:12px;letter-spacing:.14em;text-transform:uppercase;opacity:.76}.hero h1{font-size:clamp(30px,5vw,54px);line-height:1.06;margin:10px 0}.hero p{max-width:780px;color:#dce8ff}.cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin:22px 0}.card,.panel{background:var(--paper);border:1px solid var(--line);border-radius:16px;padding:24px}.score{font-size:48px;font-weight:800;color:var(--navy);line-height:1}.score small{font-size:18px;color:var(--muted)}.badge{display:inline-block;border-radius:99px;padding:4px 9px;font-size:12px;font-weight:700;background:#e8f6f1;color:var(--green)}.badge.warn{background:#fff2df;color:var(--amber)}h2{margin:36px 0 14px;font-size:26px}h3{margin:0 0 7px}.muted{color:var(--muted)}table{width:100%;border-collapse:collapse;background:#fff;border-radius:14px;overflow:hidden}th,td{padding:12px 14px;border-bottom:1px solid var(--line);text-align:left}th{font-size:12px;text-transform:uppercase;letter-spacing:.06em;background:#eef3fa}.finding{border-left:5px solid var(--amber);margin:12px 0}.finding.high{border-color:var(--red)}.finding.low{border-color:var(--blue)}code{background:#eef2f7;padding:2px 5px;border-radius:5px}.checks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.check{padding:16px;border-radius:12px;background:#f7f9fc;border:1px solid var(--line)}a{color:var(--blue)}footer{margin-top:34px;color:var(--muted);font-size:13px}@media(max-width:760px){.cards,.checks{grid-template-columns:1fr}.hero{padding:24px}table{font-size:13px}}
+  </style>
+</head>
+<body><main>
+  <section class="hero">
+    <div class="eyebrow">Independent follow-up · 13 September 2026</div>
+    <h1>TrustWeave code review</h1>
+    <p>A source and executable-gate review of the SDK and SaaS working trees. Scores reward verified behavior. Missing live evidence, uncommitted code and unavailable hosted CI remain deductions even where the implementation design is sound.</p>
+  </section>
+
+  <section class="cards">
+    <article class="card"><span class="badge">Release candidate</span><h2>trustweave</h2><div class="score">9.4 <small>/ 10</small></div><p class="muted">Current main is clean and its exact revision passed hosted CI. The remaining ceiling is live KMS qualification, a promoted release and explicitly partial modules.</p></article>
+    <article class="card"><span class="badge warn">Not releasable</span><h2>trustweave-saas</h2><div class="score">8.4 <small>/ 10</small></div><p class="muted">The implementation has strong security and test depth, but the reviewed product exists across 151 uncommitted paths, its backend gate is red and hosted CI cannot run.</p></article>
+  </section>
+
+  <h2>Category scores</h2>
+  <table><thead><tr><th>Category</th><th>trustweave</th><th>trustweave-saas</th></tr></thead><tbody>
+    <tr><td>Security and access control</td><td>9.6</td><td>9.1</td></tr>
+    <tr><td>Correctness and protocols</td><td>9.4</td><td>8.5</td></tr>
+    <tr><td>Architecture and maintainability</td><td>9.3</td><td>8.7</td></tr>
+    <tr><td>Testing and documentation</td><td>9.7</td><td>8.8</td></tr>
+    <tr><td>Supply chain and CI</td><td>9.6</td><td>7.3</td></tr>
+    <tr><td>Operations and provider maturity</td><td>9.0</td><td>8.0</td></tr>
+  </tbody></table>
+
+  <h2>What changed since the prior review</h2>
+  <section class="panel">
+    <p><strong>TrustWeave’s CI problem is closed.</strong> Hosted <a href="https://github.com/geoknoesis/trustweave/actions/runs/34737199525">CI run 34737199525</a> passed at <code>7eb96854</code>. The repository now also contains an executable, credential-gated AWS KMS custody workflow with rotation, disablement and recovery evidence validation.</p>
+    <p><strong>The AWS work is qualification-ready, not qualified.</strong> No protected environment, three-key test resource or successful live workflow run was available during this review.</p>
+    <p><strong>SaaS test depth is materially better than its release state suggests.</strong> The frontend passed lint, build, 302 tests, coverage thresholds and <code>npm audit</code> with zero vulnerabilities. The backend completed 585 tests with one failure and three credential-gated Accountly skips.</p>
+  </section>
+
+  <h2>Priority findings</h2>
+  <article class="panel finding high"><h3>SA-R15-01 · Uncommitted release candidate</h3><p>The SaaS working tree has 93 modified and 58 untracked paths. Review, CI provenance and rollback cannot identify the product that was tested. Commit coherent changes and run all gates on that exact pushed revision.</p></article>
+  <article class="panel finding high"><h3>SA-R15-02 · Backend gate fails due to unsafe positional event construction</h3><p><code>AccountlyWebhookHandlerTest</code> predates the new leading <code>eventId</code> property. Its positional call shifts every value, leaving <code>externalRef</code> invalid; 581 tests pass, one fails and three are skipped. Convert all event construction to named arguments and rerun <code>:server:test :server:bootJar</code>.</p></article>
+  <article class="panel finding high"><h3>SA-R15-03 · Hosted CI is unavailable</h3><p>The latest five SaaS workflows were rejected before jobs ran because of the GitHub account billing/spending state. Restore execution and require backend, frontend, image scan, SBOM and provenance jobs before merge.</p></article>
+  <article class="panel finding"><h3>TW-R15-01 · Live custody evidence remains absent</h3><p>The test and workflow now exist, but provider maturity cannot receive full credit until three identified P-256 AWS KMS keys are exercised through sign, rotation, disablement and recovery with a retained evidence artifact.</p></article>
+  <article class="panel finding"><h3>SA-R15-04 · Accountly contract is not qualified against SIT</h3><p>Accountly is correctly scoped to billing and subscription. Three deployment/live tests skipped because no deployed endpoint and credentials were supplied. Run them against an identified SIT application and retain webhook retry and reconciliation evidence.</p></article>
+  <article class="panel finding"><h3>SA-R15-05 · Billing correctness work remains</h3><p>Provider calls still occur inside a database transaction; an unresolved owner can become an <code>example.com</code> address; chain fees can remain placeholders; and paid Stripe invoices do not yet reconcile transaction costs. These affect production billing accuracy and failure recovery.</p></article>
+  <article class="panel finding"><h3>TW-R15-02 · Partial modules cap broad SDK claims</h3><p>PAdES throws <code>NotImplementedError</code>, Salesforce and ServiceNow issuance/verification remain TODOs, and multi-pair Verifiable Intent chains fail closed. That behavior is safe, but these surfaces must be completed or explicitly excluded from the supported distribution.</p></article>
+
+  <h2>Executed evidence</h2>
+  <section class="checks">
+    <div class="check"><strong>TrustWeave hosted CI</strong><br>Passed at the exact reviewed commit, including the repository’s build, test, lint, ABI and supply-chain gates.</div>
+    <div class="check"><strong>SaaS frontend</strong><br>302 tests passed; coverage: 57.20% statements, 50.94% branches, 47.44% functions and 59.10% lines. Lint, build and audit passed.</div>
+    <div class="check"><strong>SaaS backend</strong><br>585 tests executed: 581 passed, 1 failed, 3 skipped. The failed test prevented <code>bootJar</code> from running in the combined command.</div>
+    <div class="check"><strong>SaaS support scripts</strong><br>22 Python tests passed.</div>
+  </section>
+
+  <h2>Fastest path upward</h2>
+  <ol class="panel">
+    <li>Fix the Accountly test construction and make the complete local SaaS gate green.</li>
+    <li>Commit the 151-path SaaS working tree as reviewable changes and intentionally update or retain the SDK pin.</li>
+    <li>Restore GitHub Actions billing, then obtain a green, attested SaaS build from the pushed commit.</li>
+    <li>Run Accountly contract tests in SIT and the AWS KMS custody qualification against named resources.</li>
+    <li>Promote the same SDK revision and SaaS image digest through SIT to production.</li>
+    <li>Complete or remove unsupported SDK modules and close the remaining billing accuracy TODOs.</li>
+  </ol>
+
+  <footer>Method: equal-weight arithmetic mean across six categories. Static review covered security boundaries, protocol failure behavior, configuration, deployment workflows and production TODOs. Executable evidence is listed above. No claim is made for live AWS, Accountly or production operations because those environments were not available. Machine-readable details: <a href="scores.json">scores.json</a> · <a href="findings.json">findings.json</a>.</footer>
+</main></body></html>

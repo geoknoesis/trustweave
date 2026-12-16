@@ -1,0 +1,86 @@
+{
+  "reviewDate": "2026-09-13",
+  "findings": [
+    {
+      "id": "TW-R15-01",
+      "repository": "trustweave",
+      "severity": "medium",
+      "status": "open",
+      "title": "Live AWS KMS custody qualification has no completed evidence run",
+      "evidence": ".github/workflows/aws-kms-live-qualification.yml and kms/providers/aws live tests exist, but no workflow run or identified three-key qualification resource was available.",
+      "remediation": "Create three immutable P-256 KMS keys and a least-privilege GitHub OIDC role, protect the aws-kms-qualification environment, execute the workflow, and retain its validated evidence artifact."
+    },
+    {
+      "id": "TW-R15-02",
+      "repository": "trustweave",
+      "severity": "medium",
+      "status": "open",
+      "title": "Several published surfaces remain deliberate partial implementations",
+      "evidence": "PAdES signer/verifier throw NotImplementedError; Salesforce and ServiceNow issue/verify methods are TODOs; Verifiable Intent rejects multi-pair L2 chains.",
+      "remediation": "Implement and qualify each surface, or remove it from supported artifacts and label the module experimental in artifact metadata and user documentation."
+    },
+    {
+      "id": "TW-R15-03",
+      "repository": "trustweave",
+      "severity": "low",
+      "status": "open",
+      "title": "Green main evidence is not yet a promoted release",
+      "evidence": "CI run 34737199525 passed at the reviewed revision, but no GitHub release was listed for the current revision and the new live-custody workflow has not contributed release evidence.",
+      "remediation": "Cut a versioned release from a protected commit, publish artifacts and SBOM/provenance, and verify them from a clean consumer project."
+    },
+    {
+      "id": "SA-R15-01",
+      "repository": "trustweave-saas",
+      "severity": "high",
+      "status": "open",
+      "title": "The reviewed SaaS product is an uncommitted, non-reproducible working tree",
+      "evidence": "git status reports 93 modified and 58 untracked paths; the diff contains 1,267 insertions and 618 deletions across 93 tracked files.",
+      "remediation": "Split and review the changes, commit them, update the SDK pin intentionally, and rerun every required check on the exact pushed commit."
+    },
+    {
+      "id": "SA-R15-02",
+      "repository": "trustweave-saas",
+      "severity": "high",
+      "status": "open",
+      "title": "The backend release gate is red",
+      "evidence": "Local :server:test ran 585 tests: 581 passed, 1 failed and 3 were skipped. AccountlyWebhookHandlerTest uses positional DTO construction after eventId was added, so the test no longer supplies externalRef and fails before saving the tier.",
+      "remediation": "Use named arguments at every AccountlyWebhookEvent construction site, add a constructor-safety regression rule or factory, and rerun test plus bootJar to completion."
+    },
+    {
+      "id": "SA-R15-03",
+      "repository": "trustweave-saas",
+      "severity": "high",
+      "status": "open",
+      "title": "Hosted CI cannot produce trusted build evidence",
+      "evidence": "The latest five CI runs failed before executing jobs because of the GitHub account billing/spending state; run 34720855326 is the latest reviewed example.",
+      "remediation": "Restore Actions execution, push the reviewed tree, and require a green workflow including backend, frontend, image scan, SBOM and provenance jobs before merge or deployment."
+    },
+    {
+      "id": "SA-R15-04",
+      "repository": "trustweave-saas",
+      "severity": "medium",
+      "status": "open",
+      "title": "Accountly is implemented as billing/subscription infrastructure but not live-qualified",
+      "evidence": "Three Accountly deployment/live contract tests were skipped because no deployed provider credentials and endpoint were supplied.",
+      "remediation": "Run the contract tests against an identified Accountly SIT application, subscriber, plans and payment-method flow; retain redacted evidence and exercise webhook retry/reconciliation."
+    },
+    {
+      "id": "SA-R15-05",
+      "repository": "trustweave-saas",
+      "severity": "medium",
+      "status": "open",
+      "title": "Billing accuracy and transaction boundaries still contain production TODOs",
+      "evidence": "SubscriptionService performs blocking Stripe calls within a transaction and can synthesize an example.com owner email; native chain fees remain placeholders; Stripe invoice handling does not mark transaction costs billed.",
+      "remediation": "Resolve the owner from authoritative data, move provider calls outside database transactions with idempotent state transitions, persist receipt-derived fees, and reconcile invoice payment to usage billing."
+    },
+    {
+      "id": "SA-R15-06",
+      "repository": "trustweave-saas",
+      "severity": "medium",
+      "status": "open",
+      "title": "No immutable promoted SDK/SaaS release pair exists",
+      "evidence": ".trustweave-revision pins 1567bc77 while the reviewed SDK head is 7eb96854; the newer SDK change is qualification infrastructure, but the pair has not been built and attested together on hosted CI.",
+      "remediation": "Choose the intended SDK revision, build the SaaS image from it, record both revisions in provenance, and promote that same digest through SIT to production."
+    }
+  ]
+}

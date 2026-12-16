@@ -1,0 +1,27 @@
+{
+  "reviewDate": "2026-09-13",
+  "scale": "0-10",
+  "method": "Equal-weight mean of six categories; scores describe the reviewed working trees and verified evidence, not a release certification.",
+  "repositories": {
+    "trustweave": {
+      "revision": "7eb96854e839ebefe5484dfbf3178a80af7e70e0",
+      "securityAndAccessControl": 9.6,
+      "correctnessAndProtocols": 9.4,
+      "architectureAndMaintainability": 9.3,
+      "testingAndDocumentation": 9.7,
+      "supplyChainAndCI": 9.6,
+      "operationsAndProviderMaturity": 9.0,
+      "overall": 9.4
+    },
+    "trustweave-saas": {
+      "revision": "working tree based on b1baf3dfb2553f3812b20d0e6f916952f989d7d8",
+      "securityAndAccessControl": 9.1,
+      "correctnessAndProtocols": 8.5,
+      "architectureAndMaintainability": 8.7,
+      "testingAndDocumentation": 8.8,
+      "supplyChainAndCI": 7.3,
+      "operationsAndProviderMaturity": 8.0,
+      "overall": 8.4
+    }
+  }
+}

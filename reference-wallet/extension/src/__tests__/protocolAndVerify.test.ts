@@ -31,6 +31,7 @@ import {
   evaluateShareGuard,
   extractRequestedFields,
   fetchPresentationRequest,
+  normalizeVerificationChecks,
   parsePresentationRequestUri,
   submitPresentation,
 } from '../lib/presentation'
@@ -492,5 +493,27 @@ describe('OpenID4VCI ingress & OpenID4VP presentation protocols', () => {
     expect(candidates[2]?.uri).toBe(
       'openid-credential-offer://?credential_offer_uri=https%3A%2F%2Fissuer.example%2Foffer%2F1',
     )
+  })
+
+  it('normalizes verification checks across step/name/label shapes with detail and fallback labels', () => {
+    const normalized = normalizeVerificationChecks([
+      { name: 'Issuer SD-JWT signature', passed: true, detail: 'Valid Ed25519 signature' },
+      { step: 'Holder key binding (kb+jwt)', passed: true },
+      { label: 'Single-use nonce', passed: false, message: 'Nonce already consumed' },
+      { check: 'Revocation status', passed: false, evaluated: false, description: 'Status list unavailable' },
+      { passed: true },
+    ])
+    expect(normalized).toEqual([
+      { step: 'Issuer SD-JWT signature', passed: true, detail: 'Valid Ed25519 signature' },
+      { step: 'Holder key binding (kb+jwt)', passed: true },
+      { step: 'Single-use nonce', passed: false, detail: 'Nonce already consumed' },
+      {
+        step: 'Revocation status',
+        passed: false,
+        detail: 'Status list unavailable',
+        evaluated: false,
+      },
+      { step: 'Verification check 5', passed: true },
+    ])
   })
 })

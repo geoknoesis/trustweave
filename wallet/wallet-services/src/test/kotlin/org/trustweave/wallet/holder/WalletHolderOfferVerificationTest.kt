@@ -79,9 +79,18 @@ class WalletHolderOfferVerificationTest {
             key: String,
         ) = ExchangeMessageEnvelope(protocolName, type, JsonObject(emptyMap()), mapOf(key to JsonPrimitive("$key-1")))
 
-        override suspend fun offer(request: ExchangeRequest.Offer) = envelope(ExchangeMessageType.Offer, "offerId")
+        var lastOffer: ExchangeRequest.Offer? = null
+        var lastRequest: ExchangeRequest.Request? = null
 
-        override suspend fun request(request: ExchangeRequest.Request) = envelope(ExchangeMessageType.Request, "requestId")
+        override suspend fun offer(request: ExchangeRequest.Offer): ExchangeMessageEnvelope {
+            lastOffer = request
+            return envelope(ExchangeMessageType.Offer, "offerId")
+        }
+
+        override suspend fun request(request: ExchangeRequest.Request): ExchangeMessageEnvelope {
+            lastRequest = request
+            return envelope(ExchangeMessageType.Request, "requestId")
+        }
 
         override suspend fun issue(request: ExchangeRequest.Issue) = issued(request) to envelope(ExchangeMessageType.Issue, "issueId")
 
@@ -318,4 +327,35 @@ class WalletHolderOfferVerificationTest {
         assertFailsWith<IllegalArgumentException> { issuerDidFor("https://issuer.example.com@evil.example.com") }
         assertFailsWith<IllegalArgumentException> { issuerDidFor("https://issuer.example.com/?x=1") }
     }
+
+    @Test
+    fun `acceptCredentialOffer forwards grants and txCode to exchange protocol`() =
+        runBlocking<Unit> {
+            val wallet = BasicWallet()
+            val protocol = FixedIssuer { credential() }
+            val registry = ExchangeProtocolRegistries.default().apply { register(protocol) }
+            val walletHolder =
+                WalletHolder(
+                    wallet = wallet,
+                    holderDid = holderDid,
+                    exchangeRegistry = registry,
+                    credentialVerifier = Verifier(valid = true),
+                    issuerTrustPolicy = IssuerTrustPolicy.allowList(setOf(issuerDid)),
+                )
+            val offerWithTxCode =
+                "openid-credential-offer://?credential_offer=" +
+                    URLEncoder.encode(
+                        """{"credential_issuer":"https://issuer.example.com","credential_configuration_ids":["UniversityDegree"],"grants":{"urn:ietf:params:oauth:grant-type:pre-authorized_code":{"pre-authorized_code":"code-xyz","tx_code":{"input_mode":"numeric","length":6}}}}""",
+                        Charsets.UTF_8,
+                    )
+
+            walletHolder.acceptCredentialOffer(offerWithTxCode, txCode = "654321")
+
+            assertTrue(protocol.lastOffer!!.options.metadata.containsKey("grants"))
+            assertEquals(
+                JsonPrimitive("654321"),
+                protocol.lastRequest!!.options.metadata["txCodeValue"],
+            )
+            assertEquals(1, wallet.list().size)
+        }
 }

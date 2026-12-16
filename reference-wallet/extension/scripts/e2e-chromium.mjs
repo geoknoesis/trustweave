@@ -686,6 +686,11 @@ async function run() {
     assert((await salarySwitch.getAttribute('aria-checked')) === 'false', 'Expected optional salaryBand OFF by default')
     await approveSharePage.getByRole('button', { name: /Share Selected/i }).click()
     await approveSharePage.getByText(/Verified|Shared successfully/i).waitFor({ timeout: 10_000 })
+    // Verify human-readable check labels appear next to each verification checkmark
+    await approveSharePage.getByText('Verification Checks (3/3)').waitFor({ timeout: 5_000 })
+    await approveSharePage.getByText('Issuer signature').waitFor({ timeout: 5_000 })
+    await approveSharePage.getByText('Holder key binding (kb+jwt)').waitFor({ timeout: 5_000 })
+    await approveSharePage.getByText('Requested claims present').waitFor({ timeout: 5_000 })
     await approveSharePage.close()
 
     assert(mock.receivedPresentations.length === 1, 'Expected mock verifier to receive 1 presentation')
